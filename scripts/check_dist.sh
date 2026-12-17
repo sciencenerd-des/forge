@@ -20,7 +20,8 @@ env/bin/python -m pip check
 env/bin/forge --help
 env -i PATH="$PATH" HOME="$scratch" FORGE_HOME="$FORGE_HOME" env/bin/forge config >/dev/null
 env/bin/forge verify-demo
-env/bin/python -I - <<'PY'
+env -i PATH="$PATH" HOME="$scratch" FORGE_HOME="$FORGE_HOME" DATABASE_URL=sqlite:// \
+    env/bin/python -I - <<'PY'
 from importlib.metadata import metadata
 from pathlib import Path
 from sys import prefix
