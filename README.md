@@ -19,6 +19,11 @@ address specific failure modes; they do not guarantee an arbitrary goal will suc
 
 ## Try one reliability mechanism in a minute
 
+Until this project's distribution is published, use the source checkout below.
+The existing `forge-harness` distribution on PyPI is a different project.
+The proposed distribution name is `forge-pge` and the CLI remains `forge`.
+See the [release and local wheel verification guide](docs/PYPI_RELEASE.md).
+
 ```bash
 git clone https://github.com/sciencenerd-des/forge.git
 cd forge

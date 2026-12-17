@@ -26,6 +26,8 @@
 
 ## Launch
 
+- [ ] Follow the [Python distribution release guide](../PYPI_RELEASE.md) and confirm the public install belongs to Forge.
+
 - [ ] Version, changelog, tag, and GitHub release agree.
 - [ ] Demo and three case studies are published.
 - [ ] Landing page and social card links resolve.

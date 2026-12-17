@@ -50,6 +50,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify_demo(_args: argparse.Namespace) -> int:
+    """Run the fixed, offline verification demonstration."""
+    from forge_runtime.verification_demo import main
+
+    return main()
+
+
 def _cmd_a2a(args: argparse.Namespace) -> int:
     """Serve the control plane with the A2A adapter enabled."""
     return _cmd_serve(args)
@@ -104,6 +111,10 @@ def main(argv: list[str] | None = None) -> int:
     pa.set_defaults(func=_cmd_a2a)
 
     sub.add_parser("config", help="print resolved configuration").set_defaults(func=_cmd_config)
+
+    sub.add_parser("verify-demo", help="try the offline verification demo").set_defaults(
+        func=_cmd_verify_demo
+    )
 
     args = p.parse_args(argv)
     return args.func(args)
