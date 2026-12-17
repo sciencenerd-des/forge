@@ -58,7 +58,6 @@ py-modules = ["forge_config", "forge_cli", "run_pge", "pge_launcher", "models", 
 [tool.setuptools.packages.find]
 where = [".", "engine"]
 include = ["app*", "control_plane*", "forge_runtime*", "forge_a2a*", "src", "src.*"]
-namespaces = false
 
 [tool.setuptools.package-dir]
 src = "engine/src"
