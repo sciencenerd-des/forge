@@ -239,7 +239,7 @@ def launch_pge(
     try:
         with log_path.open("w", encoding="utf-8") as log_file:
             proc = subprocess.Popen(
-                [str(PYTHON), "-u", str(ROOT / "forge_pge.run_pge.py"), "--project", project_id,
+                [str(PYTHON), "-u", "-m", "forge_pge.run_pge", "--project", project_id,
                  "--run-id", run_id],
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,

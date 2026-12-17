@@ -155,14 +155,14 @@ def test_pge_planner_and_executor_use_role_specific_models():
 
 
 def test_detached_runner_recovers_transient_model_failures_from_postgres():
-    runner = (Path(__file__).parents[1] / "forge_pge.run_pge.py").read_text()
+    runner = (Path(__file__).parents[1] / "forge_pge" / "run_pge.py").read_text()
     assert 'PGE_MAX_TRANSIENT_FAILURES' in runner
     assert 'event_type="pge_transient_failure"' in runner
     assert 'durable state preserved, retrying from PostgreSQL' in runner
 
 
 def test_detached_lifecycle_is_persisted_to_control_plane_postgres():
-    launcher = (Path(__file__).parents[1] / "forge_pge.pge_launcher.py").read_text()
+    launcher = (Path(__file__).parents[1] / "forge_pge" / "pge_launcher.py").read_text()
     assert "def _persist_lifecycle" in launcher
     assert "RunRecord" in launcher
     assert "RunEventRecord" in launcher
