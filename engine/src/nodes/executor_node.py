@@ -750,7 +750,7 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         if isinstance(_pkgs, str): _pkgs = _pkgs.split()
                         _envp = _venv_env(workspace)
                         try:
-                            if not _host_exec():
+                            if type(sandbox).__name__ != "ContainerSandbox" and not _host_exec():
                                 raise ValueError("dependency installation is disabled outside an isolated container")
                             if _mgr in ("pip", "python", "pip3"):
                                 # The project path is only a host-side display

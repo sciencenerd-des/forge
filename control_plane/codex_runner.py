@@ -9,6 +9,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from forge_runtime.tools import host_execution_allowed
+
 from .models import RunRecord
 from .service import append_event, now_utc
 
@@ -96,6 +98,18 @@ def _load_contract(path: Path, workspace: Path) -> dict[str, Any]:
 
 
 def _evaluate_contract(contract: dict[str, Any], workspace: Path) -> dict[str, Any]:
+    # The contract's commands are written by the model during the run, so
+    # running them is model-proposed host execution. Codex's own sandbox does
+    # not apply here, so hold them to the same opt-in as every other host
+    # command and fail closed otherwise.
+    if not host_execution_allowed():
+        return {
+            "passed": False,
+            "commands": [],
+            "missing": [],
+            "error": "verification commands are model-written and run on the host; "
+                     "set FORGE_ALLOW_HOST_EXECUTION=1 after accepting host execution risk",
+        }
     results: list[dict[str, Any]] = []
     passed = True
     for command in contract["commands"]:

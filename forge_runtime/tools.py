@@ -19,11 +19,15 @@ DEFAULT_TIMEOUT_SECONDS = 120
 
 
 def host_execution_allowed() -> bool:
-    """Allow arbitrary subprocesses only in isolation or by explicit opt-in."""
+    """Allow arbitrary subprocesses outside the container sandbox only by
+    explicit opt-in.
+
+    Being inside some container (``/.dockerenv``) is not treated as consent:
+    a dev container or CI job often mounts host source trees, SSH keys or
+    cloud credentials, so model-proposed commands there are not isolated.
+    """
     configured = os.getenv("FORGE_ALLOW_HOST_EXECUTION", "").strip().lower()
-    if configured:
-        return configured in {"1", "true", "yes", "on"}
-    return Path("/.dockerenv").exists()
+    return configured in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
