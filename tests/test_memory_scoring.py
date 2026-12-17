@@ -1,8 +1,8 @@
 """Phase 1: recency decay, lane budgets, and deterministic ranking."""
 from datetime import datetime, timedelta
 
-from app import models as m
-from app.services.memory_retrieval import (
+from forge_pge.app import models as m
+from forge_pge.app.services.memory_retrieval import (
     _apply_lane_budgets,
     memory_class,
     recency_score,

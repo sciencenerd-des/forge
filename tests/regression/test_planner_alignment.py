@@ -1,4 +1,4 @@
-from engine.src.nodes.planner_node import _alignment_keywords
+from forge_pge.engine.nodes.planner_node import _alignment_keywords
 
 
 def test_build_goal_accepts_equivalent_implementation_subtasks():

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from forge_runtime.contract_immune import (
+from forge_pge.forge_runtime.contract_immune import (
     ContractTest,
     collect_review_content,
     contract_hash,

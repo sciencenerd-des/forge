@@ -1,8 +1,8 @@
 """Phase 5: event folding, idempotency, and checkpoint divergence detection."""
 from datetime import datetime
 
-from app import models as m
-from forge_runtime.replay import diff_checkpoint, replay_state
+from forge_pge.app import models as m
+from forge_pge.forge_runtime.replay import diff_checkpoint, replay_state
 
 
 def test_replay_deduplicates_write_events_and_detects_phantom_checkpoint(sqlite_db):

@@ -162,7 +162,7 @@ def check_verifier_runtimes(image: str | None) -> Check:
 def check_container_sandbox(*, required: bool = True) -> Check:
     """Refuse qualifying suites when the executor is configured for host mode."""
 
-    from forge_runtime.sandbox import sandbox_mode
+    from forge_pge.forge_runtime.sandbox import sandbox_mode
 
     mode = sandbox_mode()
     ok = mode == "container" or not required
@@ -190,7 +190,7 @@ def run_preflight(*, database_url: str | None, base_url: str | None, model: str 
                   required_runtimes: tuple[str, ...] = (), min_free_gb: float = 2.0) -> PreflightReport:
     """Aggregate every gate into one report. Callers refuse to launch on any
     blocking failure."""
-    from pge_launcher import load_run_state, process_is_alive
+    from forge_pge.pge_launcher import load_run_state, process_is_alive
 
     report = PreflightReport()
     report.add(check_database(database_url))

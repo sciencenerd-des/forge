@@ -1,5 +1,5 @@
 """Pins Phase 1 of specs/convergent-autonomous-harness.html: convergence ledger + controller."""
-from forge_runtime.convergence import (
+from forge_pge.forge_runtime.convergence import (
     STRATEGIES,
     ConvergenceController,
     TestOutcome,

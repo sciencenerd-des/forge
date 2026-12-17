@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from run_pge import _is_semantic_block
+from forge_pge.run_pge import _is_semantic_block
 
 
 def test_not_a_block_without_semantic_block():

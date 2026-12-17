@@ -1,12 +1,12 @@
 from types import SimpleNamespace
 
-from forge_runtime.sandbox import SnapshotResult
+from forge_pge.forge_runtime.sandbox import SnapshotResult
 
 
 def test_evaluator_executes_contract_commands_through_workspace():
     """Pin the production boundary: container artifacts are not on the host mirror."""
-    from engine.src.nodes.evaluator_node import _run_contract_command
-    from forge_runtime.sandbox import Workspace
+    from forge_pge.engine.nodes.evaluator_node import _run_contract_command
+    from forge_pge.forge_runtime.sandbox import Workspace
 
     class RecordingWorkspace(Workspace):
         root = "/workspace"
@@ -26,7 +26,7 @@ def test_evaluator_executes_contract_commands_through_workspace():
 
 
 def test_canonical_eval_results_use_exported_snapshot_and_final_contract(tmp_path):
-    from engine.src.nodes.evaluator_node import _canonical_eval_results
+    from forge_pge.engine.nodes.evaluator_node import _canonical_eval_results
 
     class SnapshotWorkspace:
         def __init__(self):

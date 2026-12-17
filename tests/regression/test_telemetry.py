@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 import pytest
 
-import forge_runtime.telemetry as telemetry
+import forge_pge.forge_runtime.telemetry as telemetry
 
 
 class _Span:

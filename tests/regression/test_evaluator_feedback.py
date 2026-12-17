@@ -23,7 +23,7 @@ semantically blocked.
 import pytest
 
 pytest.importorskip("langgraph")
-from src.nodes.evaluator_node import _failure_evidence, _semantic_revert_grace
+from forge_pge.engine.nodes.evaluator_node import _failure_evidence, _semantic_revert_grace
 
 # ---- _failure_evidence: what a repair task actually shows the executor ----
 
@@ -91,7 +91,7 @@ def test_grace_is_self_limiting_one_cycle():
 # both fail, completion is DEFERRED (continue; retry next cycle) — never
 # granted on never-reviewed content.
 
-from src.nodes.evaluator_node import _review_call_with_fallback
+from forge_pge.engine.nodes.evaluator_node import _review_call_with_fallback
 
 
 class _DeadModel:

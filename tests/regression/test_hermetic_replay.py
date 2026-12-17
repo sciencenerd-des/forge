@@ -10,8 +10,8 @@ from unittest import mock
 
 import pytest
 
-from forge_runtime.contract_immune import ContractTest
-from forge_runtime.verifier_hierarchy import (
+from forge_pge.forge_runtime.contract_immune import ContractTest
+from forge_pge.forge_runtime.verifier_hierarchy import (
     DEFAULT_STACK_IMAGES,
     docker_available,
     replay,
@@ -20,7 +20,7 @@ from forge_runtime.verifier_hierarchy import (
 
 
 def test_degrades_gracefully_when_docker_missing():
-    with mock.patch("forge_runtime.verifier_hierarchy.docker_available", return_value=False):
+    with mock.patch("forge_pge.forge_runtime.verifier_hierarchy.docker_available", return_value=False):
         verdict = replay(Path("."), [ContractTest("t1", "true")])
     assert verdict.tier == "skipped"
     assert verdict.reason == "docker_unavailable"
@@ -49,8 +49,8 @@ def test_replay_honors_contract_exit_and_output_expectations(tmp_path: Path, mon
         stdout = "wrong output"
         stderr = ""
 
-    monkeypatch.setattr("forge_runtime.verifier_hierarchy.docker_available", lambda: True)
-    monkeypatch.setattr("forge_runtime.verifier_hierarchy.subprocess.run", lambda *args, **kwargs: _Completed())
+    monkeypatch.setattr("forge_pge.forge_runtime.verifier_hierarchy.docker_available", lambda: True)
+    monkeypatch.setattr("forge_pge.forge_runtime.verifier_hierarchy.subprocess.run", lambda *args, **kwargs: _Completed())
     verdict = replay(
         tmp_path,
         [ContractTest("expected-output", "echo wrong", expect_substring="expected")],

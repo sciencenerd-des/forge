@@ -3,15 +3,22 @@ from pathlib import Path
 
 import pytest
 
-from app.database import SessionLocal
+from forge_pge.app.database import SessionLocal
 
 
 def _utcnow() -> datetime:
     """Naive UTC now (avoids the deprecated ``datetime.utcnow()``)."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
-from app.models import ForgeFileChange, ForgeGoal, ForgeMemoryItem, ForgeProject, ForgeTask, ForgeTestRun
-from app.services import MemoryService
-from src.nodes.executor_node import record_tool_msg
+from forge_pge.app.models import (
+    ForgeFileChange,
+    ForgeGoal,
+    ForgeMemoryItem,
+    ForgeProject,
+    ForgeTask,
+    ForgeTestRun,
+)
+from forge_pge.app.services import MemoryService
+from forge_pge.engine.nodes.executor_node import record_tool_msg
 
 
 @pytest.fixture()
@@ -128,17 +135,17 @@ def test_passing_reverification_promotes_one_deduplicated_lesson(task_record):
 
 
 def test_executor_has_bounded_in_turn_tool_loop():
-    source = (Path(__file__).parent / "src/nodes/executor_node.py").read_text()
+    source = (Path(__file__).parents[1] / "forge_pge/engine/nodes/executor_node.py").read_text()
     assert 'PGE_MAX_EXECUTOR_ITERATIONS", "4"' in source
     assert "Executor reached maximum turn count" not in source
     assert "for iteration in range(max_iterations)" in source
 
 
 def test_pge_planner_and_executor_use_role_specific_models():
-    tools = (Path(__file__).parent / "forge_runtime.llm.py").read_text()
-    planner = (Path(__file__).parent / "src/nodes/planner_node.py").read_text()
-    executor = (Path(__file__).parent / "src/nodes/executor_node.py").read_text()
-    evaluator = (Path(__file__).parent / "src/nodes/evaluator_node.py").read_text()
+    tools = (Path(__file__).parent / "forge_pge.forge_runtime.llm.py").read_text()
+    planner = (Path(__file__).parents[1] / "forge_pge/engine/nodes/planner_node.py").read_text()
+    executor = (Path(__file__).parents[1] / "forge_pge/engine/nodes/executor_node.py").read_text()
+    evaluator = (Path(__file__).parents[1] / "forge_pge/engine/nodes/evaluator_node.py").read_text()
 
     assert 'PGE_PLANNER_MODEL' in tools
     assert 'PGE_EXECUTOR_MODEL' in tools
@@ -148,14 +155,14 @@ def test_pge_planner_and_executor_use_role_specific_models():
 
 
 def test_detached_runner_recovers_transient_model_failures_from_postgres():
-    runner = (Path(__file__).parents[1] / "run_pge.py").read_text()
+    runner = (Path(__file__).parents[1] / "forge_pge" / "run_pge.py").read_text()
     assert 'PGE_MAX_TRANSIENT_FAILURES' in runner
     assert 'event_type="pge_transient_failure"' in runner
     assert 'durable state preserved, retrying from PostgreSQL' in runner
 
 
 def test_detached_lifecycle_is_persisted_to_control_plane_postgres():
-    launcher = (Path(__file__).parents[1] / "pge_launcher.py").read_text()
+    launcher = (Path(__file__).parents[1] / "forge_pge" / "pge_launcher.py").read_text()
     assert "def _persist_lifecycle" in launcher
     assert "RunRecord" in launcher
     assert "RunEventRecord" in launcher
@@ -172,7 +179,7 @@ def test_executor_does_not_mirror_tools_to_latest_gateway_session(monkeypatch, t
         conn.execute("INSERT INTO sessions (id) VALUES ('unrelated-chat')")
 
     real_connect = sqlite3.connect
-    monkeypatch.setattr("src.nodes.executor_node.sqlite3.connect", lambda _path: real_connect(db_path))
+    monkeypatch.setattr("forge_pge.engine.nodes.executor_node.sqlite3.connect", lambda _path: real_connect(db_path))
     record_tool_msg("write_file", "project evidence")
 
     with real_connect(db_path) as conn:
@@ -180,14 +187,14 @@ def test_executor_does_not_mirror_tools_to_latest_gateway_session(monkeypatch, t
 
 
 def test_goal_tests_are_not_recorded_as_task_progress():
-    source = (Path(__file__).parent / "src/nodes/evaluator_node.py").read_text()
+    source = (Path(__file__).parents[1] / "forge_pge/engine/nodes/evaluator_node.py").read_text()
     assert "project_id=project_id, task_id=None" in source
     assert "Atomic task advanced on fresh evidence" in source
 
 
 def test_model_cannot_manufacture_evidence_records():
-    tools = (Path(__file__).parent / "forge_runtime.llm.py").read_text()
-    executor = (Path(__file__).parent / "src/nodes/executor_node.py").read_text()
+    tools = (Path(__file__).parent / "forge_pge.forge_runtime.llm.py").read_text()
+    executor = (Path(__file__).parents[1] / "forge_pge/engine/nodes/executor_node.py").read_text()
     schema_section = tools.split("EXECUTOR_SCHEMA =", 1)[1].split("class LLM", 1)[0]
     assert '"record_test_run"' not in schema_section
     assert '"record_file_change"' not in schema_section
@@ -196,14 +203,14 @@ def test_model_cannot_manufacture_evidence_records():
 
 
 def test_executor_recognizes_forge_tool_result_contract():
-    executor = (Path(__file__).parent / "src/nodes/executor_node.py").read_text()
+    executor = (Path(__file__).parents[1] / "forge_pge/engine/nodes/executor_node.py").read_text()
     assert "if tool_name == \"write_file\" and result.ok" in executor
     assert 'status="success" if result.ok else "failure"' in executor
 
 
 def test_notebook_is_scratch_only_not_completion_evidence():
-    tools = (Path(__file__).parent / "forge_runtime.llm.py").read_text()
-    executor = (Path(__file__).parent / "src/nodes/executor_node.py").read_text()
+    tools = (Path(__file__).parent / "forge_pge.forge_runtime.llm.py").read_text()
+    executor = (Path(__file__).parents[1] / "forge_pge/engine/nodes/executor_node.py").read_text()
     schema_section = tools.split("EXECUTOR_SCHEMA =", 1)[1].split("class LLM", 1)[0]
     assert '"notebook_cell"' in schema_section
     evidence_section = executor.split("db_ev = SessionLocal()", 1)[1].split("finally:", 1)[0]
@@ -214,7 +221,7 @@ def test_notebook_is_scratch_only_not_completion_evidence():
 
 def test_dynamic_auditor_context_is_failure_focused_and_bounded(task_record):
     project_id, task_id = task_record
-    from src.nodes.auditor_node import build_dynamic_audit_context
+    from forge_pge.engine.nodes.auditor_node import build_dynamic_audit_context
     with SessionLocal() as db:
         task = db.get(ForgeTask, task_id)
         task.description = "Implement parser behavior"

@@ -85,9 +85,9 @@ def test_whitelist_accepts_only_known_config_knobs():
 
 
 def test_whitelist_rejects_engine_code_changes():
-    ok, rejected = validate_whitelist({"engine/src/graph.py": "..."})
+    ok, rejected = validate_whitelist({"forge_pge/engine/graph.py": "..."})
     assert not ok
-    assert "engine/src/graph.py" in rejected
+    assert "forge_pge/engine/graph.py" in rejected
 
 
 def test_sample_result_self_comparison_via_cli(tmp_path: Path):

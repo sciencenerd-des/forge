@@ -1,7 +1,7 @@
 import json
 
-import forge_config
-from forge_runtime.llm import extract_json
+from forge_pge import forge_config
+from forge_pge.forge_runtime.llm import extract_json
 
 
 def test_extract_json_handles_fences_and_prefix():

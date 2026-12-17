@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.exceptions import ResponseValidationError
 
-from control_plane.api import app
+from forge_pge.control_plane.api import app
 
 from .conftest import A2A_TASK_ID, APPROVAL_ID, HEADERS, PROJECT_ID, RUN_ID
 
@@ -115,7 +115,7 @@ def test_runtime_fixture_keys_follow_the_handler_response_model(contract_client)
 
 def test_runtime_handler_rejects_a_drifted_snapshot(contract_client, monkeypatch) -> None:
     """A dropped runtime field must fail at the HTTP boundary, not in Rust."""
-    import control_plane.api as api
+    import forge_pge.control_plane.api as api
 
     monkeypatch.setattr(
         api,

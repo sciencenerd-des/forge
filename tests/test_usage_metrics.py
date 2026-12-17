@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from forge_runtime.usage import record_response_usage, response_total_tokens
-from run_pge import _append_distance_sample, _distance_from_state
+from forge_pge.forge_runtime.usage import record_response_usage, response_total_tokens
+from forge_pge.run_pge import _append_distance_sample, _distance_from_state
 
 
 def test_response_total_tokens_supports_openai_and_ollama_shapes():
@@ -19,7 +19,7 @@ def test_record_response_usage_increments_current_manifest(monkeypatch):
     monkeypatch.setenv("FORGE_PROJECT_ID", "p1")
     monkeypatch.setenv("FORGE_RUN_ID", "r1")
     monkeypatch.setattr(
-        "pge_launcher.increment_run_metric",
+        "forge_pge.pge_launcher.increment_run_metric",
         lambda project, run, metric, amount: recorded.append((project, run, metric, amount)),
     )
 

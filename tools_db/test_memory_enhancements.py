@@ -12,11 +12,11 @@ def _utcnow() -> datetime:
 # Ensure we can import app modules
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.database import SessionLocal
-from app.models import (
+from forge_pge.app.database import SessionLocal
+from forge_pge.app.models import (
     ForgeMemoryItem,
 )
-from app.services import MemoryService
+from forge_pge.app.services import MemoryService
 
 
 def test_enhancements():

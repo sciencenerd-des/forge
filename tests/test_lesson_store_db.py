@@ -1,9 +1,9 @@
 """Durable lessons: dedupe on fingerprint, decay-to-archive, budgeted retrieval."""
 import pytest
 
-from app import models as m
-from forge_runtime.lesson_store_db import MEMORY_TYPE, DbLessonStore
-from forge_runtime.steering import Lesson
+from forge_pge.app import models as m
+from forge_pge.forge_runtime.lesson_store_db import MEMORY_TYPE, DbLessonStore
+from forge_pge.forge_runtime.steering import Lesson
 
 
 @pytest.fixture()

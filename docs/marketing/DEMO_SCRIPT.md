@@ -7,7 +7,7 @@ It demonstrates one real production helper, not a complete autonomous run.
    its failure status from the next component.
 2. **15–40s:** Run `python3 examples/verification_demo.py` from the checkout.
    Show the broken producer returning exit 0 before hardening and exit 1 after.
-3. **40–65s:** Open `harden_pipefail` in `engine/src/auditor.py`. Explain the
+3. **40–65s:** Open `harden_pipefail` in `forge_pge/engine/auditor.py`. Explain the
    Bash prefix and point to the positive control that still passes.
 4. **65–90s:** Show `docs/CODEX_WALKTHROUGH.md`. Invite viewers to use Codex to
    inspect the helper and reason about a fallback that pipefail cannot fix.

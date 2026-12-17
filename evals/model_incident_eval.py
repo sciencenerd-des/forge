@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from forge_runtime.llm import EXECUTOR_SCHEMA, extract_json
+from forge_pge.forge_runtime.llm import EXECUTOR_SCHEMA, extract_json
 
 ALLOWED_TOOLS = {"read_file", "write_file", "run_command", "notebook_cell"}
 

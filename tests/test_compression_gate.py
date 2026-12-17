@@ -1,8 +1,8 @@
 """Compression size gate, bounded steward cache, snapshot adapter, hygiene isolation."""
 import pytest
 
-from app import models as m
-from app.context_compression import compress_context_pack
+from forge_pge.app import models as m
+from forge_pge.app.context_compression import compress_context_pack
 
 
 @pytest.fixture()
@@ -59,7 +59,7 @@ def test_protected_keys_never_compressed(sqlite_db, project, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_brief_cache_is_bounded():
-    from src import steward
+    from forge_pge.engine import steward
     steward._BRIEF_CACHE.clear()
     for i in range(100):
         steward._brief_cache_put(("p", f"task-{i}"), ("fp", "brief"))
@@ -70,7 +70,7 @@ def test_brief_cache_is_bounded():
 
 
 def test_snapshot_from_pack_shape():
-    from src.steward import snapshot_from_pack
+    from forge_pge.engine.steward import snapshot_from_pack
     pack = {
         "PROJECT": {"goal": "ship it", "status": "active"},
         "ACTIVE_TASK": {"title": "t1", "status": "active",
@@ -87,7 +87,7 @@ def test_snapshot_from_pack_shape():
 
 def test_compact_context_uses_supplied_snapshot(monkeypatch):
     """With a snapshot supplied, the steward must not query the DB at all."""
-    from src import steward
+    from forge_pge.engine import steward
     steward._BRIEF_CACHE.clear()
 
     def no_db(project_id):
@@ -104,7 +104,7 @@ def test_compact_context_uses_supplied_snapshot(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_batch_hygiene_swallow_all_failures(monkeypatch):
-    import run_pge
+    from forge_pge import run_pge
 
     class ExplodingSessionLocal:
         def __call__(self):
@@ -120,7 +120,7 @@ def test_batch_hygiene_swallow_all_failures(monkeypatch):
 
 def test_batch_hygiene_runs_on_sqlite(monkeypatch, sqlite_db, project):
     """End-to-end on SQLite with embeddings disabled: no exception, no growth."""
-    import run_pge
+    from forge_pge import run_pge
     monkeypatch.setenv("FORGE_EMBED_ENABLED", "false")
 
     class FakeSessionLocal:

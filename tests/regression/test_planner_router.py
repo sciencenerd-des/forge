@@ -7,7 +7,7 @@ that killed the run. This pins every router return value to a real edge.
 import pytest
 
 pytest.importorskip("langgraph")
-from src import graph as g
+from forge_pge.engine import graph as g
 
 
 def test_planner_router_returns_only_mapped_edges():

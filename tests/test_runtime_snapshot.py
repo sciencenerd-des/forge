@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy.exc import OperationalError
 
-from control_plane import runtime_snapshot
+from forge_pge.control_plane import runtime_snapshot
 
 
 def test_runtime_snapshots_preserve_manifest_evidence_when_engine_db_is_unavailable(

@@ -1,5 +1,5 @@
 """DurableQueue plain-table fallback: works on the stock stack (no pgmq)."""
-from forge_runtime.durable_queue import DurableQueue
+from forge_pge.forge_runtime.durable_queue import DurableQueue
 
 
 def test_fallback_backend_on_sqlite(sqlite_db):

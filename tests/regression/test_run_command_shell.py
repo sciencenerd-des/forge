@@ -7,7 +7,7 @@ an argv list. Undetected, cmake received ``>/dev/null`` as an argument and faile
 import pytest
 
 pytest.importorskip("langgraph")
-from src.nodes.executor_node import (
+from forge_pge.engine.nodes.executor_node import (
     _alignment_blocks_tool,
     _normalize_tool_arguments,
     _run_command_string,
@@ -74,7 +74,7 @@ def test_run_command_argv_alias_is_normalized_at_the_executor_boundary():
 
 
 def test_git_diff_rejects_shell_metacharacters_without_executing():
-    from src.nodes.executor_node import _git_diff
+    from forge_pge.engine.nodes.executor_node import _git_diff
 
     class RecordingSandbox:
         commands = []
@@ -91,7 +91,7 @@ def test_git_diff_rejects_shell_metacharacters_without_executing():
 
 
 def test_git_diff_uses_sandbox_argv_not_host_shell():
-    from src.nodes.executor_node import _git_diff
+    from forge_pge.engine.nodes.executor_node import _git_diff
 
     class Result:
         returncode = 0

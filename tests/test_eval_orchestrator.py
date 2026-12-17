@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import pge_launcher
 from evals.contracts import Verdict
 from evals.orchestrator import (
     EvaluationLease,
@@ -27,6 +26,7 @@ from evals.orchestrator import (
     run_suite,
     suite_exit_code,
 )
+from forge_pge import pge_launcher
 
 # --------------------------------------------------------------------------- #
 # Real process-group termination

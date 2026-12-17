@@ -1,8 +1,8 @@
 """Task-aware memory retrieval: ranking, scope, budget, and embedding config."""
 import pytest
 
-from app import models as m
-from app.services.memory_retrieval import _apply_char_budget, _terms, select_memories
+from forge_pge.app import models as m
+from forge_pge.app.services.memory_retrieval import _apply_char_budget, _terms, select_memories
 
 
 @pytest.fixture()
@@ -101,7 +101,7 @@ def test_embed_query_not_called_on_sqlite(sqlite_db, project, goal_task):
 
 
 def test_context_pack_records_selected_lesson_ids(sqlite_db, project, goal_task, monkeypatch):
-    from app.services import MemoryService
+    from forge_pge.app.services import MemoryService
 
     _, task = goal_task
     lesson = _mem(
@@ -118,7 +118,7 @@ def test_context_pack_records_selected_lesson_ids(sqlite_db, project, goal_task,
 # ---------------------------------------------------------------------------
 
 def test_embedding_provider_env_routing(monkeypatch):
-    import forge_config
+    from forge_pge import forge_config
     monkeypatch.setenv("FORGE_EMBED_BASE_URL", "http://embed.host:9999/v1/")
     monkeypatch.setenv("FORGE_EMBED_MODEL", "my-embedder")
     profile = forge_config.embedding_provider()
@@ -128,7 +128,7 @@ def test_embedding_provider_env_routing(monkeypatch):
 
 
 def test_generate_embedding_uses_profile(monkeypatch, sqlite_db):
-    from app.services import MemoryService
+    from forge_pge.app.services import MemoryService
     monkeypatch.setenv("FORGE_EMBED_BASE_URL", "http://embed.host:9999/v1")
     monkeypatch.setenv("FORGE_EMBED_MODEL", "my-embedder")
     seen = {}
@@ -152,7 +152,7 @@ def test_generate_embedding_uses_profile(monkeypatch, sqlite_db):
 
 
 def test_embedding_disabled_short_circuits(monkeypatch, sqlite_db):
-    from app.services import MemoryService
+    from forge_pge.app.services import MemoryService
     monkeypatch.setenv("FORGE_EMBED_ENABLED", "false")
 
     def boom(*a, **kw):  # any HTTP call is a failure
@@ -165,7 +165,7 @@ def test_embedding_disabled_short_circuits(monkeypatch, sqlite_db):
 
 def test_backfill_circuit_breaker(monkeypatch, sqlite_db, project, goal_task):
     """A dead endpoint costs ONE probe, not one per row."""
-    from app.services import MemoryService
+    from forge_pge.app.services import MemoryService
     _, task = goal_task
     for i in range(5):
         _mem(sqlite_db, project, task.id, content=f"m{i}")
@@ -178,7 +178,7 @@ def test_backfill_circuit_breaker(monkeypatch, sqlite_db, project, goal_task):
 
 
 def test_backfill_updates_rows(monkeypatch, sqlite_db, project, goal_task):
-    from app.services import MemoryService
+    from forge_pge.app.services import MemoryService
     _, task = goal_task
     rows = [_mem(sqlite_db, project, task.id, content=f"m{i}") for i in range(3)]
     service = MemoryService(sqlite_db)
@@ -194,7 +194,7 @@ def test_backfill_updates_rows(monkeypatch, sqlite_db, project, goal_task):
 # ---------------------------------------------------------------------------
 
 def test_rerank_gate_off_never_loads_model(monkeypatch, sqlite_db):
-    import app.services as services
+    import forge_pge.app.services as services
     monkeypatch.delenv("FORGE_MEMORY_RERANK", raising=False)
 
     def boom():
@@ -211,7 +211,7 @@ def test_rerank_gate_off_never_loads_model(monkeypatch, sqlite_db):
 
 
 def test_rerank_gate_on_missing_model_degrades(monkeypatch, sqlite_db):
-    import app.services as services
+    import forge_pge.app.services as services
     monkeypatch.setenv("FORGE_MEMORY_RERANK", "1")
     monkeypatch.setattr(services, "_cached_reranker", lambda: None)
 

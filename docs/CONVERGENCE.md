@@ -139,7 +139,7 @@ python evals/gate.py --candidate evals/results/<sha>.json --baseline evals/resul
 ## What is and isn't wired into the live PGE graph
 
 This pass ships all six capabilities as **tested, importable modules** with
-full unit coverage. Wiring `ConvergenceController` into `run_pge.py`'s batch
+full unit coverage. Wiring `ConvergenceController` into `forge_pge/run_pge.py`'s batch
 loop, emitting per-test outcomes from `evaluator_node.py`, and adding the
 `escalate-search` graph edge require a running Postgres + LLM backend to
 validate safely (per Lesson 3, a live-wired but unverified change to the

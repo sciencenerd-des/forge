@@ -1,8 +1,8 @@
 """Phase 2: deterministic links, one-hop expansion, and safe evolution."""
 from datetime import datetime
 
-from app import models as m
-from app.services.memory_links import evolve_memories, expand_hits, generate_links
+from forge_pge.app import models as m
+from forge_pge.app.services.memory_links import evolve_memories, expand_hits, generate_links
 
 
 def _project(db):

@@ -11,7 +11,7 @@ render template generates against real P3/P6 fixtures.
 """
 import subprocess
 
-from src.auditor import detect_stack, template_contract
+from forge_pge.engine.auditor import detect_stack, template_contract
 
 STACK = detect_stack("raytracer render image")
 T7 = next(t for t in template_contract(STACK, "raytracer render")["tests"] if t["id"] == "T7")
@@ -121,7 +121,7 @@ def test_t8_handles_p6_binary_ppm(tmp_path):
 
 
 def test_t8_survives_the_validate_tests_gate(tmp_path):
-    from src.auditor import validate_tests
+    from forge_pge.engine.auditor import validate_tests
     tests = template_contract(STACK, "raytracer render")["tests"]
     kept, dropped = validate_tests(tests, STACK)
     assert all(t["id"] != "T8" for t in dropped), "T8 must not be silently stripped (Lesson 1)"

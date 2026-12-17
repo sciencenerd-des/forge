@@ -14,7 +14,7 @@ from evals.orchestrator import (
     run_production_suite,
     suite_exit_code,
 )
-from forge_config import DEFAULT_BASE_URL
+from forge_pge.forge_config import DEFAULT_BASE_URL
 
 
 def run_suite(

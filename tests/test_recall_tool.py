@@ -1,7 +1,7 @@
 """Phase 3: the executor's read-only memory paging contract."""
 from types import SimpleNamespace
 
-from forge_runtime.tools import ToolContext, ToolRequest, default_registry
+from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry
 
 
 class _Memory:

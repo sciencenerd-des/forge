@@ -24,7 +24,7 @@ import shutil
 import pytest
 
 pytest.importorskip("langgraph")
-from src.nodes.executor_node import (
+from forge_pge.engine.nodes.executor_node import (
     _AUDIT_DEPS_CMD,
     _BUILD_CMD,
     _RUN_TESTS_CMD,
@@ -121,9 +121,8 @@ _DOCKER_GATE = pytest.mark.skipif(
 
 @_DOCKER_GATE
 def test_integration_run_tests_reports_real_failure_not_masked():
-    from src.nodes.executor_node import _exec_in_sandbox
-
-    from forge_runtime.sandbox import get_workspace, reset_workspace_cache
+    from forge_pge.engine.nodes.executor_node import _exec_in_sandbox
+    from forge_pge.forge_runtime.sandbox import get_workspace, reset_workspace_cache
 
     reset_workspace_cache()
     ws = get_workspace("test-tools-masking-1", "/tmp/unused")
@@ -141,9 +140,8 @@ def test_integration_run_tests_reports_real_failure_not_masked():
 
 @_DOCKER_GATE
 def test_integration_run_tests_reports_real_success():
-    from src.nodes.executor_node import _exec_in_sandbox
-
-    from forge_runtime.sandbox import get_workspace, reset_workspace_cache
+    from forge_pge.engine.nodes.executor_node import _exec_in_sandbox
+    from forge_pge.forge_runtime.sandbox import get_workspace, reset_workspace_cache
 
     reset_workspace_cache()
     ws = get_workspace("test-tools-masking-2", "/tmp/unused")
@@ -159,9 +157,8 @@ def test_integration_run_tests_reports_real_success():
 
 @_DOCKER_GATE
 def test_integration_cpp_lint_reports_real_violation_not_masked():
-    from src.nodes.executor_node import _exec_in_sandbox
-
-    from forge_runtime.sandbox import get_workspace, reset_workspace_cache
+    from forge_pge.engine.nodes.executor_node import _exec_in_sandbox
+    from forge_pge.forge_runtime.sandbox import get_workspace, reset_workspace_cache
 
     reset_workspace_cache()
     ws = get_workspace("test-tools-masking-3", "/tmp/unused")
@@ -176,9 +173,8 @@ def test_integration_cpp_lint_reports_real_violation_not_masked():
 
 @_DOCKER_GATE
 def test_integration_build_and_run_tests_full_python_flow():
-    from src.nodes.executor_node import _exec_in_sandbox
-
-    from forge_runtime.sandbox import get_workspace, reset_workspace_cache
+    from forge_pge.engine.nodes.executor_node import _exec_in_sandbox
+    from forge_pge.forge_runtime.sandbox import get_workspace, reset_workspace_cache
 
     reset_workspace_cache()
     ws = get_workspace("test-tools-full-flow", "/tmp/unused")
