@@ -93,7 +93,9 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:1234/v1}
       LLM_MODEL: ${LLM_MODEL:-google/gemma-4-12b-qat}
       FORGE_LLM_API_KEY: ${FORGE_LLM_API_KEY:-not-needed}
-      FORGE_ALLOW_HOST_EXECUTION: "1"
+      # Host execution is opt-in: export FORGE_ALLOW_HOST_EXECUTION=1 only after
+      # accepting that model-proposed commands run inside this service container.
+      FORGE_ALLOW_HOST_EXECUTION: ${FORGE_ALLOW_HOST_EXECUTION:-0}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     extra_hosts:
       - "host.docker.internal:host-gateway"

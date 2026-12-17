@@ -67,3 +67,33 @@ def test_openapi_declares_bearer_auth_on_protected_routes():
     assert "HTTPBearer" in schema["components"]["securitySchemes"]
     assert schema["paths"]["/runtime/runs"]["get"]["security"] == [{"HTTPBearer": []}]
     assert "security" not in schema["paths"]["/health"]["get"]
+
+
+def test_being_inside_a_container_is_not_consent_to_host_execution(monkeypatch):
+    from forge_runtime import tools
+
+    monkeypatch.delenv("FORGE_ALLOW_HOST_EXECUTION", raising=False)
+    real_exists = tools.Path.exists
+    monkeypatch.setattr(
+        tools.Path,
+        "exists",
+        lambda self: True if str(self) == "/.dockerenv" else real_exists(self),
+    )
+    assert tools.host_execution_allowed() is False
+
+
+def test_model_written_verification_commands_need_host_opt_in(tmp_path, monkeypatch):
+    from control_plane.codex_runner import _evaluate_contract
+
+    marker = tmp_path / "ran.txt"
+    contract = {"commands": [["python3", "-c", f"open({str(marker)!r}, 'w').write('x')"]]}
+
+    monkeypatch.setenv("FORGE_ALLOW_HOST_EXECUTION", "0")
+    result = _evaluate_contract(contract, tmp_path)
+    assert result["passed"] is False
+    assert "FORGE_ALLOW_HOST_EXECUTION" in result["error"]
+    assert not marker.exists()
+
+    monkeypatch.setenv("FORGE_ALLOW_HOST_EXECUTION", "1")
+    assert _evaluate_contract(contract, tmp_path)["passed"] is True
+    assert marker.exists()
