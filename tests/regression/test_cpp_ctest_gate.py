@@ -21,7 +21,8 @@ import shutil
 import subprocess
 
 import pytest
-from src.auditor import detect_stack, template_contract
+
+from forge_pge.engine.auditor import detect_stack, template_contract
 
 CTEST_AVAILABLE = shutil.which("cmake") is not None and shutil.which("ctest") is not None
 STACK = detect_stack("c++ cmake postfix evaluator")

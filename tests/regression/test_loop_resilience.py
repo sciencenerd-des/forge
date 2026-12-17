@@ -11,7 +11,7 @@ import types
 import pytest
 
 pytest.importorskip("langgraph")  # run_pge imports the compiled graph
-import run_pge  # noqa: E402
+from forge_pge import run_pge  # noqa: E402
 
 
 class _Goal:

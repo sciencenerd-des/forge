@@ -4,8 +4,8 @@ from fastapi.testclient import TestClient
 def test_agent_card_is_public_and_rpc_is_protected(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-token")
-    from control_plane.api import app
-    monkeypatch.setattr("control_plane.api.create_schema", lambda: None)
+    from forge_pge.control_plane.api import app
+    monkeypatch.setattr("forge_pge.control_plane.api.create_schema", lambda: None)
 
     with TestClient(app) as client:
         card = client.get("/.well-known/agent-card.json")
@@ -18,7 +18,7 @@ def test_agent_card_validates_against_official_sdk_types():
     from a2a.types import AgentCard
     from google.protobuf.json_format import ParseDict
 
-    from forge_a2a.agent_card import agent_card
+    from forge_pge.forge_a2a.agent_card import agent_card
 
     parsed = ParseDict(agent_card(), AgentCard())
 
@@ -28,8 +28,8 @@ def test_agent_card_validates_against_official_sdk_types():
 def test_rpc_errors_are_json_rpc_shaped(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-token")
-    from control_plane.api import app
-    monkeypatch.setattr("control_plane.api.create_schema", lambda: None)
+    from forge_pge.control_plane.api import app
+    monkeypatch.setattr("forge_pge.control_plane.api.create_schema", lambda: None)
 
     with TestClient(app) as client:
         response = client.post("/a2a", headers={"Authorization": "Bearer test-token"}, json={"jsonrpc": "2.0", "id": 1, "method": "unknown"})
@@ -39,7 +39,7 @@ def test_rpc_errors_are_json_rpc_shaped(tmp_path, monkeypatch):
 
 def test_task_bridge_requires_existing_scoped_project(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
-    from forge_a2a import task_bridge
+    from forge_pge.forge_a2a import task_bridge
 
     class Db:
         def __enter__(self): return self
@@ -57,7 +57,7 @@ def test_task_bridge_requires_existing_scoped_project(tmp_path, monkeypatch):
 
 def test_task_bridge_deduplicates_message_id(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
-    from forge_a2a import task_bridge
+    from forge_pge.forge_a2a import task_bridge
 
     class Project:
         repo_path = str(tmp_path / "workspace")
@@ -77,7 +77,7 @@ def test_task_bridge_deduplicates_message_id(tmp_path, monkeypatch):
     monkeypatch.setattr(task_bridge, "SessionLocal", lambda: Db())
     monkeypatch.setattr(task_bridge, "MemoryService", Memory)
     monkeypatch.setattr(task_bridge, "_save", lambda value: task_bridge._path().write_text(__import__("json").dumps(value)))
-    monkeypatch.setattr("pge_launcher.launch_pge", lambda *args, **kwargs: {"status": "success"})
+    monkeypatch.setattr("forge_pge.pge_launcher.launch_pge", lambda *args, **kwargs: {"status": "success"})
     (tmp_path / "workspace").mkdir()
     params = {"message": {"messageId": "m-1", "parts": [{"text": "do work"}]}, "metadata": {"project_id": "project-1"}}
 
@@ -89,7 +89,7 @@ def test_task_bridge_deduplicates_message_id(tmp_path, monkeypatch):
 
 def test_cancel_terminal_task_never_stops_newer_run(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
-    from forge_a2a import task_bridge
+    from forge_pge.forge_a2a import task_bridge
 
     document = {"version": 1, "tasks": {"old": {
         "task_id": "old", "context_id": "project-1", "goal_id": "goal-old",
@@ -97,11 +97,11 @@ def test_cancel_terminal_task_never_stops_newer_run(tmp_path, monkeypatch):
     }}}
     task_bridge._save(document)
     terminated = []
-    monkeypatch.setattr("pge_launcher.load_run_state", lambda: {
+    monkeypatch.setattr("forge_pge.pge_launcher.load_run_state", lambda: {
         "project-1": {"run_id": "new-run", "pid": 4242, "status": "running"}
     })
     monkeypatch.setattr(
-        "pge_launcher.terminate_run", lambda *args, **kwargs: terminated.append((args, kwargs))
+        "forge_pge.pge_launcher.terminate_run", lambda *args, **kwargs: terminated.append((args, kwargs))
     )
 
     result = task_bridge.cancel("old")
@@ -112,19 +112,19 @@ def test_cancel_terminal_task_never_stops_newer_run(tmp_path, monkeypatch):
 
 def test_cancel_only_terminates_matching_task_run(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
-    from forge_a2a import task_bridge
+    from forge_pge.forge_a2a import task_bridge
 
     task_bridge._save({"version": 1, "tasks": {"current": {
         "task_id": "current", "context_id": "project-1", "goal_id": "goal-1",
         "run_id": "run-1", "status": "working",
     }}})
-    monkeypatch.setattr("pge_launcher.load_run_state", lambda: {
+    monkeypatch.setattr("forge_pge.pge_launcher.load_run_state", lambda: {
         "project-1": {"run_id": "run-1", "pid": 4242, "status": "running"}
     })
-    monkeypatch.setattr("pge_launcher.process_is_alive", lambda pid: True)
+    monkeypatch.setattr("forge_pge.pge_launcher.process_is_alive", lambda pid: True)
     terminated = []
     monkeypatch.setattr(
-        "pge_launcher.terminate_run",
+        "forge_pge.pge_launcher.terminate_run",
         lambda *args, **kwargs: terminated.append((args, kwargs)) or {"status": "stopped"},
     )
 

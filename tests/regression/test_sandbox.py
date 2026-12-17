@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from forge_runtime.sandbox import (
+from forge_pge.forge_runtime.sandbox import (
     ContainerSandbox,
     HostWorkspace,
     SandboxError,
@@ -25,8 +25,8 @@ from forge_runtime.sandbox import (
     reset_workspace_cache,
     sandbox_mode,
 )
-from forge_runtime.sandbox import _stage_dir_snapshot as stage_dir_snapshot
-from forge_runtime.tools import ToolContext, ToolRequest, default_registry
+from forge_pge.forge_runtime.sandbox import _stage_dir_snapshot as stage_dir_snapshot
+from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry
 
 
 def test_sandbox_mode_defaults_to_container():
@@ -47,7 +47,7 @@ def test_sandbox_mode_unrecognized_value_defaults_to_container():
 
 def test_get_workspace_fails_closed_when_docker_unavailable(tmp_path: Path):
     reset_workspace_cache()
-    with mock.patch("forge_runtime.sandbox.docker_available", return_value=False):
+    with mock.patch("forge_pge.forge_runtime.sandbox.docker_available", return_value=False):
         with pytest.raises(SandboxError, match="container sandbox is required"):
             get_workspace("fallback-project-1", str(tmp_path))
     reset_workspace_cache()
@@ -72,8 +72,8 @@ def test_get_workspace_caches_per_project(tmp_path: Path):
 
 def test_get_workspace_fails_closed_when_container_creation_raises(tmp_path: Path):
     reset_workspace_cache()
-    with mock.patch("forge_runtime.sandbox.docker_available", return_value=True), \
-         mock.patch("forge_runtime.sandbox.ContainerSandbox.__init__",
+    with mock.patch("forge_pge.forge_runtime.sandbox.docker_available", return_value=True), \
+         mock.patch("forge_pge.forge_runtime.sandbox.ContainerSandbox.__init__",
                      side_effect=RuntimeError("docker daemon unreachable")):
         with pytest.raises(SandboxError, match="container sandbox initialization failed"):
             get_workspace("broken-docker-project", str(tmp_path))
@@ -132,7 +132,7 @@ def test_sync_to_host_preserves_original_on_docker_copy_failure(tmp_path: Path):
     sandbox = object.__new__(ContainerSandbox)
     sandbox.container_name = "fake-container"
     failed = mock.Mock(returncode=1, stdout="", stderr="daemon unavailable")
-    with mock.patch("forge_runtime.sandbox.subprocess.run", return_value=failed):
+    with mock.patch("forge_pge.forge_runtime.sandbox.subprocess.run", return_value=failed):
         with pytest.raises(SandboxError, match="host sync failed"):
             sandbox.sync_to_host(str(host))
     assert (host / "keep.txt").read_text() == "original"
@@ -157,7 +157,7 @@ def test_host_import_failure_preserves_original_workspace(tmp_path: Path, monkey
 
     sandbox._exec = fake_exec.__get__(sandbox, ContainerSandbox)
     failed = mock.Mock(returncode=1, stdout="", stderr="daemon unavailable")
-    with mock.patch("forge_runtime.sandbox.subprocess.run", return_value=failed):
+    with mock.patch("forge_pge.forge_runtime.sandbox.subprocess.run", return_value=failed):
         with pytest.raises(SandboxError, match="host import failed"):
             sandbox._import_host_workspace_once()
     assert (host / "keep.txt").read_text() == "original"

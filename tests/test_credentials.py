@@ -7,8 +7,8 @@ def test_provider_resolution_precedence(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     monkeypatch.setenv("LLM_MODEL", "global-model")
 
-    import forge_config
-    from forge_runtime.credentials import save
+    from forge_pge import forge_config
+    from forge_pge.forge_runtime.credentials import save
 
     save({"version": 1, "profiles": {
         "default": {"base_url": "http://default/v1", "model": "file-default", "api_key": "file-key"},
@@ -29,7 +29,7 @@ def test_provider_runtime_limits_are_explicit(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_LLM_TIMEOUT", "45")
     monkeypatch.setenv("FORGE_LLM_MAX_RETRIES", "2")
 
-    import forge_config
+    from forge_pge import forge_config
 
     result = forge_config.provider_for("planner")
 
@@ -38,7 +38,7 @@ def test_provider_runtime_limits_are_explicit(tmp_path, monkeypatch):
 
 
 def test_masked_profile_never_contains_raw_key():
-    from forge_runtime.credentials import masked_profile
+    from forge_pge.forge_runtime.credentials import masked_profile
 
     result = masked_profile({"api_key": "sk-live-secret-1234", "model": "m"})
 
@@ -50,7 +50,7 @@ def test_corrupt_store_is_rejected_without_overwrite(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     (tmp_path / "providers.json").write_text("not json")
 
-    from forge_runtime.credentials import load
+    from forge_pge.forge_runtime.credentials import load
 
     try:
         load()
@@ -75,7 +75,7 @@ def test_connection_reports_reachable_models():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        from forge_runtime.credentials import test_connection
+        from forge_pge.forge_runtime.credentials import test_connection
 
         result = test_connection({"base_url": f"http://127.0.0.1:{server.server_port}/v1"})
         assert result == {"status": "reachable", "models": ["model-a"]}

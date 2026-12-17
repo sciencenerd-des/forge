@@ -11,9 +11,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "engine")]
+sys.path.insert(0, str(ROOT))
 
-from forge_runtime.verification_demo import main  # noqa: E402
+from forge_pge.forge_runtime.verification_demo import main  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(main())

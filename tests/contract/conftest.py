@@ -24,13 +24,12 @@ def contract_client(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "fixture-token")
 
-    import app.database as pge_database
-    import app.services as pge_services
-    import control_plane.api as api
-    import forge_config
-    import pge_launcher
-    from control_plane.database import Base
-    from control_plane.models import ApprovalRecord, RunEventRecord, RunRecord
+    import forge_pge.app.database as pge_database
+    import forge_pge.app.services as pge_services
+    import forge_pge.control_plane.api as api
+    from forge_pge import forge_config, pge_launcher
+    from forge_pge.control_plane.database import Base
+    from forge_pge.control_plane.models import ApprovalRecord, RunEventRecord, RunRecord
 
     engine = create_engine(
         "sqlite://",
@@ -170,8 +169,8 @@ def contract_client(tmp_path, monkeypatch):
     # time and mints uuid4 task ids, so it gets its own deterministic stubs.
     import uuid as uuid_module
 
-    import forge_a2a.task_bridge as task_bridge
-    from app.models import ForgeProject
+    import forge_pge.forge_a2a.task_bridge as task_bridge
+    from forge_pge.app.models import ForgeProject
 
     class FakeGoal:
         id = GOAL_ID

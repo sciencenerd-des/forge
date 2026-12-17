@@ -1,5 +1,5 @@
 """Pins Phase 4 of specs/convergent-autonomous-harness.html: compounding memory."""
-from forge_runtime.lessons import (
+from forge_pge.forge_runtime.lessons import (
     FailureEvent,
     LessonStore,
     extract_lesson,

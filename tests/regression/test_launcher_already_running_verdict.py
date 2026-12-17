@@ -10,7 +10,7 @@ failed launch ("run failed to start").
 
 from __future__ import annotations
 
-import pge_launcher
+from forge_pge import pge_launcher
 
 
 def test_already_running_launch_reports_success(monkeypatch) -> None:

@@ -6,7 +6,7 @@ test the pure manifest/liveness helpers without spawning a real run.
 """
 import os
 
-import pge_launcher
+from forge_pge import pge_launcher
 
 
 def test_process_is_alive_truth_table():

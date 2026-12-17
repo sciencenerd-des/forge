@@ -118,7 +118,7 @@ re-face the judgments that state already lost.
 
 ## 13. A tool-availability fallback (`||`) must never share an exit path with the tool's own failure
 Building the stack-aware run_tests/lint tools (forge_runtime/sandbox.py,
-engine/src/nodes/executor_node.py), the first draft used `real_tool ... ||
+forge_pge/engine/nodes/executor_node.py), the first draft used `real_tool ... ||
 echo 'not available'` to handle a linter/test-runner that might be missing.
 Smoke-testing against a real sandboxed container before wiring it into the
 goal loop caught the bug: `||` fires on ANY nonzero exit, including the tool

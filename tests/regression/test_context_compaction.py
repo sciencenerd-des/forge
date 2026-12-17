@@ -10,7 +10,7 @@ Live incidents motivating these:
 import json
 from unittest import mock
 
-from forge_runtime.context_compactor import (
+from forge_pge.forge_runtime.context_compactor import (
     compact_messages,
     estimate_tokens,
     kv_prune_interval,
@@ -140,7 +140,7 @@ def _fallback_pack(bulk_size: int) -> dict:
 
 
 def test_headroom_missing_no_longer_reports_a_raw_error():
-    from app.context_compression import compress_context_pack
+    from forge_pge.app.context_compression import compress_context_pack
     # headroom is not installed in this environment — exactly the live incident.
     out = compress_context_pack(None, project_id="p", goal_id=None, task_id=None,
                                 pack=_fallback_pack(2))
@@ -150,7 +150,7 @@ def test_headroom_missing_no_longer_reports_a_raw_error():
 
 
 def test_local_fallback_compacts_oversized_bulk(monkeypatch):
-    from app.context_compression import compress_context_pack
+    from forge_pge.app.context_compression import compress_context_pack
     monkeypatch.setenv("PGE_CONTEXT_COMPACT_THRESHOLD", "100")  # ~400 chars
     out = compress_context_pack(None, project_id="p", goal_id=None, task_id=None,
                                 pack=_fallback_pack(50))

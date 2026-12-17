@@ -31,7 +31,7 @@ def test_repo_context_pack_reuses_cache_and_invalidates(tmp_path, monkeypatch):
     repo.mkdir()
     _write_node_project(repo)
 
-    from forge_runtime.context_pack import build_repo_context_pack
+    from forge_pge.forge_runtime.context_pack import build_repo_context_pack
 
     first = build_repo_context_pack(repo, task_text="build feature")
     second = build_repo_context_pack(repo, task_text="build feature")
@@ -64,7 +64,7 @@ def test_repo_context_pack_selects_task_relevant_source_files(tmp_path, monkeypa
         encoding="utf-8",
     )
 
-    from forge_runtime.context_pack import build_repo_context_pack
+    from forge_pge.forge_runtime.context_pack import build_repo_context_pack
 
     pack = build_repo_context_pack(
         repo,
@@ -108,7 +108,7 @@ def test_repo_context_pack_reserves_budget_for_task_relevant_files(tmp_path, mon
         encoding="utf-8",
     )
 
-    from forge_runtime.context_pack import build_repo_context_pack
+    from forge_pge.forge_runtime.context_pack import build_repo_context_pack
 
     pack = build_repo_context_pack(
         repo,
@@ -120,10 +120,10 @@ def test_repo_context_pack_reserves_budget_for_task_relevant_files(tmp_path, mon
 
 
 def test_context_pack_is_threaded_into_memory_service_and_executor_prompt():
-    service_source = Path("app/services/__init__.py").read_text(encoding="utf-8")
-    executor_source = Path("engine/src/nodes/executor_node.py").read_text(encoding="utf-8")
+    service_source = Path("forge_pge/app/services/__init__.py").read_text(encoding="utf-8")
+    executor_source = Path("forge_pge/engine/nodes/executor_node.py").read_text(encoding="utf-8")
 
-    assert "from forge_runtime.context_pack import build_repo_context_pack" in service_source
+    assert "from forge_pge.forge_runtime.context_pack import build_repo_context_pack" in service_source
     assert 'pack["REPO_CONTEXT"] = build_repo_context_pack(' in service_source
     assert "REPO CONTEXT PACK" in executor_source
     assert 'repo_context = context_pack.get("REPO_CONTEXT", {})' in executor_source

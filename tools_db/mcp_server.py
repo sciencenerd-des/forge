@@ -6,13 +6,12 @@ from typing import Optional
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
-import forge_config
-
-# Ensure we can import app modules by adding the parent folder to the sys.path
+# Allow running this checkout-only tool directly by filename.
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.database import SessionLocal
-from app.services import MemoryService
+from forge_pge import forge_config
+from forge_pge.app.database import SessionLocal
+from forge_pge.app.services import MemoryService
 
 # Load env variables from parent folder's .env if present
 parent_env = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
@@ -417,19 +416,10 @@ def run_autonomy_loop(project_id: str) -> str:
         project_id: The UUID of the project to run the loop for
     """
     import datetime
-    import os
-    import sys
-    
-    # Ensure the agent-autonomy-project directory is on sys.path
-    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    project_dir = os.path.join(root_dir, "agent-autonomy-project")
-    if project_dir not in sys.path:
-        sys.path.append(project_dir)
-        
-    from src.graph import app
-    from src.state.schema import Goal
 
-    from app.models import ForgeGoal
+    from forge_pge.app.models import ForgeGoal
+    from forge_pge.engine.graph import app
+    from forge_pge.engine.state.schema import Goal
     
     db = SessionLocal()
     try:
@@ -464,12 +454,12 @@ def run_autonomy_loop(project_id: str) -> str:
         }
 
         print(f"Starting PGE Autonomy Loop for project {project_id}...")
-        from src.graph import MAX_TURNS
+        from forge_pge.engine.graph import MAX_TURNS
         final_state = app.invoke(initial_state, config={"recursion_limit": MAX_TURNS * 3 + 10})
         
         # Clean up database connections inside the loop runner
         try:
-            from app.database import engine
+            from forge_pge.app.database import engine
             engine.dispose()
         except Exception:
             pass

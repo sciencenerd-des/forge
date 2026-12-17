@@ -32,7 +32,7 @@ drowned in history.
 
 ### Batches and persistence
 
-`run_pge.py` drives the graph in a `while`-loop of **batches**. Each batch runs the
+`forge_pge/run_pge.py` drives the graph in a `while`-loop of **batches**. Each batch runs the
 graph up to a per-batch turn cap (`PGE_MAX_TURNS`); whatever it accomplishes is
 checkpointed to Postgres. The loop then reloads durable state and runs the next
 batch. The run ends only on: goal verified complete, a blocked state with no
@@ -41,7 +41,7 @@ budget. Crucially, **a batch exception is caught, logged, and retried** under a
 consecutive-failure budget (`PGE_MAX_CONSECUTIVE_FAILURES`, default 6) — a
 node-level bug costs a retry, not the run.
 
-`pge_launcher.py` starts a run **detached** (`start_new_session=True`) so it
+`forge_pge/pge_launcher.py` starts a run **detached** (`start_new_session=True`) so it
 survives the process that launched it (e.g. a chat gateway restart), and tracks a
 JSON manifest mirrored into the control-plane DB.
 

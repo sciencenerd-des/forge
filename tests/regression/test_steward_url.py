@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "engine"))
 
 
 def _reload_steward():
-    import src.steward as steward
+    import forge_pge.engine.steward as steward
     return importlib.reload(steward)
 
 

@@ -5,7 +5,7 @@ def test_generates_and_reuses_installation_token(tmp_path, monkeypatch):
     monkeypatch.delenv("FORGE_CONTROL_TOKEN", raising=False)
     monkeypatch.setenv("FORGE_HOME", str(tmp_path / "forge-home"))
 
-    from forge_runtime.auth import load_or_create_control_token
+    from forge_pge.forge_runtime.auth import load_or_create_control_token
 
     first, created = load_or_create_control_token()
     second, created_again = load_or_create_control_token()
@@ -22,7 +22,7 @@ def test_environment_token_overrides_file(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path / "forge-home"))
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "explicit-token")
 
-    from forge_runtime.auth import load_or_create_control_token
+    from forge_pge.forge_runtime.auth import load_or_create_control_token
 
     token, created = load_or_create_control_token()
 
@@ -40,7 +40,7 @@ def test_existing_token_permissions_are_repaired(tmp_path, monkeypatch):
     token_path.chmod(0o644)
     monkeypatch.setenv("FORGE_HOME", str(home))
 
-    from forge_runtime.auth import load_or_create_control_token
+    from forge_pge.forge_runtime.auth import load_or_create_control_token
 
     token, created = load_or_create_control_token()
 

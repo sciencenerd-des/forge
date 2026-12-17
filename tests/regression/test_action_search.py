@@ -1,7 +1,7 @@
 """Pins Phase 5 of specs/convergent-autonomous-harness.html: action search."""
 from pathlib import Path
 
-from forge_runtime.action_search import (
+from forge_pge.forge_runtime.action_search import (
     Action,
     generate_candidates,
     select_best,

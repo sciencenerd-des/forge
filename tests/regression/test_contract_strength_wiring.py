@@ -15,9 +15,8 @@ and reruns the same tests. These tests pin that:
   2. The mutation gate, run with real evaluator-shaped test dicts, flags
      exactly the vacuous test and nothing else.
 """
-from src.auditor import detect_stack, template_contract
-
-from forge_runtime.contract_immune import mutation_non_discrimination_check
+from forge_pge.engine.auditor import detect_stack, template_contract
+from forge_pge.forge_runtime.contract_immune import mutation_non_discrimination_check
 
 
 def _should_block(flagged, tests):

@@ -11,7 +11,7 @@ sees `tail`'s (always-0) exit status.
 """
 import subprocess
 
-from src.auditor import detect_stack, harden_pipefail, template_contract
+from forge_pge.engine.auditor import detect_stack, harden_pipefail, template_contract
 
 
 def _run(cmd, cwd):

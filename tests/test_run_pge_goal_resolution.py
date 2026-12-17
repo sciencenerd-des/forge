@@ -1,4 +1,4 @@
-import run_pge
+from forge_pge import run_pge
 
 
 def test_new_project_rejects_blank_name():

@@ -21,6 +21,10 @@ entry point, engine imports, dependency consistency and the fixed-command
 offline demo. It does not run any model calls, start a database, or configure
 a sandbox. Repeat the smoke test from the exact Git commit to be released.
 
+All installed Python code lives under `forge_pge`. The wheel smoke checks its
+file inventory and imports the engine alongside unrelated `src`, `models`,
+`repository` and `app` modules. Both the checkout and wheel retain the `forge` CLI.
+
 The distribution includes the Python CLI, engine and control plane. PostgreSQL,
 Docker images, the web console and model services are not installed by pip.
 Use the checkout [quickstart](../README.md#quickstart) for the full stack.

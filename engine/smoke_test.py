@@ -1,9 +1,10 @@
-import json
 import datetime
+import json
 import tempfile
 
-from src.state.schema import Goal, AgentState
-from src.graph import app
+from forge_pge.engine.graph import app
+from forge_pge.engine.state.schema import AgentState, Goal
+
 
 # Verify if local environment is ready
 def verify_environment():
@@ -75,7 +76,7 @@ def run_smoke_test():
         traceback.print_exc()
     finally:
         try:
-            from app.database import engine
+            from forge_pge.app.database import engine
             engine.dispose()
             print("🔌 Database connections disposed.")
         except Exception as e:

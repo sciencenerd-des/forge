@@ -25,8 +25,8 @@ success.
 import pytest
 
 pytest.importorskip("langgraph")
-import src.auditor as auditor_mod
-from src.auditor import web_search_cached
+import forge_pge.engine.auditor as auditor_mod
+from forge_pge.engine.auditor import web_search_cached
 
 
 def test_empty_query_returns_empty_without_touching_the_cache():

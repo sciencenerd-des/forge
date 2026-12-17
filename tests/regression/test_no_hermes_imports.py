@@ -4,7 +4,7 @@ from pathlib import Path
 def test_engine_imports_use_forge_llm_boundary():
     root = Path(__file__).parents[2]
     forbidden = []
-    for path in (root / "engine" / "src").rglob("*.py"):
+    for path in (root / "forge_pge" / "engine").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         if "from hermes_tools import" in text or "import hermes_tools" in text:
             forbidden.append(str(path.relative_to(root)))
@@ -12,7 +12,7 @@ def test_engine_imports_use_forge_llm_boundary():
 
 
 def test_orm_metadata_is_canonical_forge_with_legacy_aliases():
-    from app.models import ForgeGoal, ForgeProject, HermesGoal, HermesProject
+    from forge_pge.app.models import ForgeGoal, ForgeProject, HermesGoal, HermesProject
 
     assert ForgeProject.__tablename__ == "forge_projects"
     assert ForgeGoal.__tablename__ == "forge_goals"

@@ -26,7 +26,7 @@ def run_suite(*, model: str, timeout: int, max_turns: int, output: Path,
               only: int | None = None, base_url: str | None = None) -> dict:
     """Delegate suite execution to the same production path as the TUI CLI."""
     from evals.orchestrator import build_provider_environment
-    from forge_config import DEFAULT_BASE_URL
+    from forge_pge.forge_config import DEFAULT_BASE_URL
 
     selected_url = base_url or os.getenv("FORGE_LLM_BASE_URL", DEFAULT_BASE_URL)
     return run_production_suite(

@@ -29,7 +29,7 @@ commands run in an automatically removed temporary directory.
 Open this checkout in your Codex environment and use this prompt:
 
 > Read AGENTS.md, examples/verification_demo.py, and harden_pipefail in
-> engine/src/auditor.py. Explain why the first command exits zero. Trace the
+> forge_pge/engine/auditor.py. Explain why the first command exits zero. Trace the
 > production function used by the demo. Propose one case that pipefail alone
 > cannot fix. Do not change the acceptance criteria or call external services.
 

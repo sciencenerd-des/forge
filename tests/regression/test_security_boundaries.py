@@ -1,7 +1,7 @@
 
 from fastapi.testclient import TestClient
 
-from forge_runtime.tools import ToolContext, ToolRequest, default_registry
+from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry
 
 
 def test_model_command_execution_is_disabled_on_host_by_default(tmp_path, monkeypatch):
@@ -40,8 +40,8 @@ def test_model_command_execution_can_be_explicitly_enabled(tmp_path, monkeypatch
 def test_runtime_routes_require_control_token(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_CONTROL_DATABASE_URL", f"sqlite:///{tmp_path / 'control.db'}")
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-control-token")
-    from control_plane.api import app
-    monkeypatch.setattr("control_plane.api.create_schema", lambda: None)
+    from forge_pge.control_plane.api import app
+    monkeypatch.setattr("forge_pge.control_plane.api.create_schema", lambda: None)
 
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
@@ -61,7 +61,7 @@ def test_runtime_routes_require_control_token(tmp_path, monkeypatch):
 
 
 def test_openapi_declares_bearer_auth_on_protected_routes():
-    from control_plane.api import app
+    from forge_pge.control_plane.api import app
 
     schema = app.openapi()
     assert "HTTPBearer" in schema["components"]["securitySchemes"]
@@ -70,7 +70,7 @@ def test_openapi_declares_bearer_auth_on_protected_routes():
 
 
 def test_being_inside_a_container_is_not_consent_to_host_execution(monkeypatch):
-    from forge_runtime import tools
+    from forge_pge.forge_runtime import tools
 
     monkeypatch.delenv("FORGE_ALLOW_HOST_EXECUTION", raising=False)
     real_exists = tools.Path.exists
@@ -83,7 +83,7 @@ def test_being_inside_a_container_is_not_consent_to_host_execution(monkeypatch):
 
 
 def test_model_written_verification_commands_need_host_opt_in(tmp_path, monkeypatch):
-    from control_plane.codex_runner import _evaluate_contract
+    from forge_pge.control_plane.codex_runner import _evaluate_contract
 
     marker = tmp_path / "ran.txt"
     contract = {"commands": [["python3", "-c", f"open({str(marker)!r}, 'w').write('x')"]]}

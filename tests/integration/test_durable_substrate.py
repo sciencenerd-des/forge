@@ -39,12 +39,12 @@ def pg_db():
 
 
 def test_pgmq_backend_detected(pg_db):
-    from forge_runtime.durable_queue import DurableQueue
+    from forge_pge.forge_runtime.durable_queue import DurableQueue
     assert DurableQueue(pg_db).backend() == "pgmq"
 
 
 def test_pgmq_send_read_archive_roundtrip(pg_db):
-    from forge_runtime.durable_queue import DurableQueue
+    from forge_pge.forge_runtime.durable_queue import DurableQueue
     q = DurableQueue(pg_db)
     msg_id = q.send({"job": "consolidate", "key": "p1:consolidate:test"})
     assert msg_id is not None
@@ -58,7 +58,7 @@ def test_pgmq_send_read_archive_roundtrip(pg_db):
 
 def test_pgmq_crash_redelivery(pg_db):
     """A consumer that dies mid-job (never archives) gets the message back."""
-    from forge_runtime.durable_queue import DurableQueue
+    from forge_pge.forge_runtime.durable_queue import DurableQueue
     q = DurableQueue(pg_db)
     q.send({"job": "backfill", "key": "p1:backfill:crash-test"})
     first = q.read(vt=1)

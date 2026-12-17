@@ -147,7 +147,7 @@ Run `forge config` to print the resolved configuration.
 
 ## Sandbox & observability
 
-**Sandbox** ([`forge_runtime/sandbox.py`](forge_runtime/sandbox.py)): the default
+**Sandbox** ([`forge_pge/forge_runtime/sandbox.py`](forge_pge/forge_runtime/sandbox.py)): the default
 workspace for every project is a long-lived, per-project Docker container —
 `write_file`/`read_file`/`bash`/`install_deps`/`run_tests`/etc. all execute there,
 not on your host. The container runs as a fixed non-root UID (`10001:10001`),
@@ -175,7 +175,7 @@ auto-detects the stack (Cargo.toml/CMakeLists.txt/package.json/else python) and
 runs the right OSS tool (cargo test/clippy/audit, cmake+ctest, npm test/audit,
 pytest/ruff/pip-audit).
 
-**Observability** ([`forge_runtime/telemetry.py`](forge_runtime/telemetry.py)):
+**Observability** ([`forge_pge/forge_runtime/telemetry.py`](forge_pge/forge_runtime/telemetry.py)):
 OpenTelemetry traces every PGE node (planner/auditor/executor/evaluator) and tool
 call, plus counters for tool invocations and completion-gate blocks (mutation/
 vacuous-test/overfitting/scope-completeness). Exports via OTLP:
@@ -214,16 +214,16 @@ make demo    # offline verification demonstration, no venv required
 ## Project layout
 
 ```
-forge_config.py     # single source of truth for paths, DB, providers
-forge_cli.py        # `forge` entry point (run / serve / config)
-run_pge.py          # the batch loop (attached)
-pge_launcher.py     # detached launcher + run manifest
-engine/src/         # the PGE graph: planner, auditor, executor, evaluator, steward
-forge_runtime/sandbox.py     # per-project container sandbox (default workspace)
-forge_runtime/telemetry.py   # OpenTelemetry tracing/metrics
+forge_pge/
+  forge_config.py    # single source of truth for paths, DB and providers
+  forge_cli.py       # `forge` entry point
+  run_pge.py         # attached batch loop
+  pge_launcher.py    # detached launcher and run manifest
+  engine/            # planner, auditor, executor, evaluator and steward
+  forge_runtime/     # container sandbox, telemetry and runtime tools
+  app/               # SQLAlchemy models and services (Postgres)
+  control_plane/     # FastAPI API behind the console
 docker/sandbox/     # the sandbox container image (Dockerfile)
-app/                # SQLAlchemy models + services (Postgres)
-control_plane/      # FastAPI API behind the console
 web/                # React 19 + Vite operator console
 tests/regression/   # one test per hard-won failure mode
 contracts/          # JSON schemas for run snapshots + provider profiles

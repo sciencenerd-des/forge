@@ -33,7 +33,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-import forge_config
 from evals.contracts import (
     EnvironmentFingerprint,
     GoalResultV2,
@@ -43,6 +42,7 @@ from evals.contracts import (
     state_pair_reason,
     write_result_atomic,
 )
+from forge_pge import forge_config
 
 METRIC_SEMANTICS_VERSION = "cycles:v1;distance_auc:trapezoid-v1;token_cost:provider-usage-v1"
 
@@ -570,8 +570,8 @@ def run_suite(*, goals: Iterable[tuple[str, str]], model: str | None,
 
 def _durable_goal_status(project_id: str) -> str | None:
     try:
-        from app.database import SessionLocal
-        from app.models import ForgeGoal
+        from forge_pge.app.database import SessionLocal
+        from forge_pge.app.models import ForgeGoal
 
         with SessionLocal() as db:
             row = (db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
@@ -583,7 +583,7 @@ def _durable_goal_status(project_id: str) -> str | None:
 
 def reconcile_stale_manifests() -> list[str]:
     """Mark dead non-terminal manifests stopped before a new suite starts."""
-    from pge_launcher import load_run_state, process_is_alive, update_run
+    from forge_pge.pge_launcher import load_run_state, process_is_alive, update_run
 
     reconciled: list[str] = []
     for project_id, record in load_run_state().items():
@@ -613,10 +613,10 @@ def production_callbacks(*, verifier_image: str | None = None) -> dict[str, Call
     The callbacks intentionally fail closed when Docker or the database cannot
     provide the project snapshot; no host verifier fallback is permitted.
     """
-    from app.database import SessionLocal
-    from app.services import MemoryService
-    from forge_runtime.sandbox import get_workspace
-    from pge_launcher import launch_pge, load_run_state, process_is_alive, terminate_run
+    from forge_pge.app.database import SessionLocal
+    from forge_pge.app.services import MemoryService
+    from forge_pge.forge_runtime.sandbox import get_workspace
+    from forge_pge.pge_launcher import launch_pge, load_run_state, process_is_alive, terminate_run
 
     def create_project(plan: GoalPlan) -> tuple[str, str]:
         name = f"suite-{plan.slug}-{uuid.uuid4().hex[:8]}"
@@ -644,7 +644,7 @@ def production_callbacks(*, verifier_image: str | None = None) -> dict[str, Call
         return terminate_run(project_id, run_id, reason, status="timeout")
 
     def snapshot(project_id: str) -> SnapshotArtifact:
-        from app.models import ForgeProject
+        from forge_pge.app.models import ForgeProject
 
         with SessionLocal() as db:
             project = db.query(ForgeProject).filter(ForgeProject.id == project_id).first()
@@ -696,7 +696,7 @@ def run_production_suite(*, goals: Iterable[tuple[str, str]], model: str,
     sandbox_image = sandbox_digest or sandbox_tag
     verifier_image = verifier_digest or verifier_tag
     adapters = production_callbacks(verifier_image=verifier_image)
-    from forge_runtime.sandbox import sandbox_mode as configured_sandbox_mode
+    from forge_pge.forge_runtime.sandbox import sandbox_mode as configured_sandbox_mode
 
     create_project = adapters["create_project"]
     launch_pge = adapters["launch_pge"]

@@ -43,24 +43,16 @@ dependencies = [
 dev = ["pytest>=8.0", "ruff>=0.5"]
 
 [project.scripts]
-forge = "forge_cli:main"
+forge = "forge_pge.forge_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/sciencenerd-des/forge"
 Documentation = "https://github.com/sciencenerd-des/forge/blob/main/ARCHITECTURE.md"
 Issues = "https://github.com/sciencenerd-des/forge/issues"
 
-# App-style layout: the engine runs from a checkout (forge_cli/run_pge add the two
-# package roots to sys.path). We expose the top-level modules + nested packages.
-[tool.setuptools]
-py-modules = ["forge_config", "forge_cli", "run_pge", "pge_launcher", "models", "repository"]
-
 [tool.setuptools.packages.find]
-where = [".", "engine"]
-include = ["app*", "control_plane*", "forge_runtime*", "forge_a2a*", "src", "src.*"]
-
-[tool.setuptools.package-dir]
-src = "engine/src"
+include = ["forge_pge*"]
+namespaces = false
 
 [tool.ruff]
 line-length = 100
@@ -77,6 +69,7 @@ select = ["E9", "F", "I"]
 # ordering and a few re-export shims (F401/F403/F405) plus intentional
 # function-scope re-imports (I001). Logic-level pyflakes rules (F541/F811/F841)
 # ARE enforced — the violations they flagged have been fixed in the sources.
+"forge_pge/engine/**" = ["F401", "F403", "F405", "I001"]
 "engine/**" = ["F401", "F403", "F405", "I001"]
 
 [tool.pytest.ini_options]

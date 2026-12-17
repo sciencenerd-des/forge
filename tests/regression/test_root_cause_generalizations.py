@@ -14,7 +14,7 @@ Class C — goal-named deliverables invisible to judgment
 """
 from pathlib import Path
 
-from forge_runtime.contract_immune import (
+from forge_pge.forge_runtime.contract_immune import (
     artifact_evidence,
     collect_review_content,
     strip_output_discards,
@@ -140,7 +140,7 @@ def test_technology_names_are_not_mistaken_for_artifacts(tmp_path: Path):
 # (`df.to_csv(...); assert ...; os.remove(...)`). File existence is not a
 # judgment call and is no longer delegated to one.
 
-from forge_runtime.contract_immune import missing_goal_artifacts
+from forge_pge.forge_runtime.contract_immune import missing_goal_artifacts
 
 
 def test_missing_deliverables_are_detected(tmp_path: Path):

@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 def test_provider_api_masks_and_preserves_keys(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-token")
-    from control_plane.api import app
+    from forge_pge.control_plane.api import app
 
     headers = {"Authorization": "Bearer test-token"}
     with TestClient(app) as client:
@@ -26,7 +26,7 @@ def test_provider_api_masks_and_preserves_keys(tmp_path, monkeypatch):
 def test_provider_api_requires_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_HOME", str(tmp_path))
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-token")
-    from control_plane.api import app
+    from forge_pge.control_plane.api import app
 
     with TestClient(app) as client:
         assert client.get("/providers").status_code == 401
