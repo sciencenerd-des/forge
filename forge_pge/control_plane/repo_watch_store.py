@@ -1,6 +1,6 @@
 """Internal, single-operator Repo Watch receipt persistence."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import JSON, String, select
@@ -31,7 +31,10 @@ def watch_receipts() -> list[dict]:
         return [item.public() for item in db.scalars(q)]
 
 
-def record_check(project_id: str, occurrence: UUID, repo_path: str) -> dict:
+def record_check(
+    project_id: str, occurrence: UUID, repo_path: str, *,
+    scheduled_for: datetime | None = None, observed_at: datetime | None = None,
+) -> dict:
     """Deduplicate one occurrence and commit its receipt atomically."""
     key = str(occurrence)
     with SessionLocal() as db:
@@ -55,6 +58,15 @@ def record_check(project_id: str, occurrence: UUID, repo_path: str) -> dict:
             if existing.project_id != project_id:
                 raise ValueError("Occurrence ID already belongs to a different project") from None
             return existing.public()
-        row.result = check_checkout(repo_path)
+        row.result = check_checkout(repo_path) if repo_path else {
+            "status": "blocked", "reason": "The registered checkout is no longer available.",
+            "commit": None, "checks": [],
+        }
+        if scheduled_for is not None:
+            now = observed_at or datetime.now(UTC)
+            row.result = {
+                **row.result, "scheduled_for": scheduled_for.isoformat(),
+                "deferred": now - scheduled_for > timedelta(seconds=60),
+            }
         db.commit()
         return row.public()

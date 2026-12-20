@@ -19,7 +19,16 @@ export interface WatchReceipt {
   status: 'passed' | 'failed' | 'blocked'
   reason: string | null
   commit: string | null
+  scheduled_for?: string
+  deferred?: boolean
   checks: Array<{ name: string; exit_code: number }>
+}
+
+export interface WatchSchedule {
+  project_id: string
+  enabled_since: string
+  local_time: string
+  zone: string
 }
 
 export interface Approval {
@@ -117,6 +126,22 @@ export class ControlPlaneClient {
     return this.request('/runtime/runs/start', {
       method: 'POST',
       body: JSON.stringify({ goal }),
+    })
+  }
+
+  listWatchSchedules(): Promise<WatchSchedule[]> {
+    return this.request('/repo-watch/schedules')
+  }
+
+  saveWatchSchedule(projectId: string, localTime: string, zone: string): Promise<WatchSchedule> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/schedule`, {
+      method: 'PUT', body: JSON.stringify({ local_time: localTime, zone }),
+    })
+  }
+
+  removeWatchSchedule(projectId: string): Promise<{ enabled: false }> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/schedule`, {
+      method: 'DELETE',
     })
   }
 
