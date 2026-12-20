@@ -635,6 +635,27 @@
         "title": "RepoWatchRun",
         "type": "object"
       },
+      "RepoWatchScheduleInput": {
+        "properties": {
+          "local_time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Local Time",
+            "type": "string"
+          },
+          "zone": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Zone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "local_time",
+          "zone"
+        ],
+        "title": "RepoWatchScheduleInput",
+        "type": "object"
+      },
       "RunCreate": {
         "properties": {
           "goal_id": {
@@ -1825,6 +1846,106 @@
         "summary": "Repo Watch Check"
       }
     },
+    "/repo-watch/projects/{project_id}/schedule": {
+      "delete": {
+        "operationId": "repo_watch_delete_schedule_repo_watch_projects__project_id__schedule_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Repo Watch Delete Schedule Repo Watch Projects  Project Id  Schedule Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Delete Schedule"
+      },
+      "put": {
+        "operationId": "repo_watch_save_schedule_repo_watch_projects__project_id__schedule_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepoWatchScheduleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Repo Watch Save Schedule Repo Watch Projects  Project Id  Schedule Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Save Schedule"
+      }
+    },
     "/repo-watch/receipts": {
       "get": {
         "operationId": "repo_watch_receipts_repo_watch_receipts_get",
@@ -1851,6 +1972,34 @@
           }
         ],
         "summary": "Repo Watch Receipts"
+      }
+    },
+    "/repo-watch/schedules": {
+      "get": {
+        "operationId": "repo_watch_schedules_repo_watch_schedules_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Repo Watch Schedules Repo Watch Schedules Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Schedules"
       }
     },
     "/runs": {
