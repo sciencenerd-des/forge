@@ -4,10 +4,12 @@ import asyncio
 import json
 import secrets
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Security
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,6 +17,7 @@ from forge_pge.forge_runtime.auth import load_or_create_control_token
 
 from .database import SessionLocal, create_schema
 from .models import ApprovalRecord, RunEventRecord, RunRecord
+from .repo_watch_store import record_check, watch_receipts
 from .runtime_snapshot import (
     get_config_snapshot,
     get_system_snapshot,
@@ -98,6 +101,31 @@ def translate_errors(error: Exception) -> HTTPException:
     if isinstance(error, ConflictError):
         return HTTPException(409, str(error))
     return HTTPException(400, str(error))
+
+
+class RepoWatchRun(BaseModel):
+    occurrence_id: UUID
+
+
+@app.get("/repo-watch/receipts", dependencies=[Depends(require_control_token)])
+def repo_watch_receipts() -> list[dict]:
+    return watch_receipts()
+
+
+@app.post("/repo-watch/projects/{project_id}/check", dependencies=[Depends(require_control_token)])
+def repo_watch_check(project_id: str, body: RepoWatchRun) -> dict:
+    from forge_pge.app.database import SessionLocal as ProjectSession
+    from forge_pge.app.models import ForgeProject
+
+    with ProjectSession() as db:
+        project = db.get(ForgeProject, project_id)
+        if project is None or not project.repo_path:
+            raise HTTPException(404, "No registered checkout for this project")
+        path = project.repo_path
+    try:
+        return record_check(project_id, body.occurrence_id, path)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/health")

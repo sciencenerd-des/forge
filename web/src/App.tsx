@@ -5,6 +5,7 @@ import {
   Radio, Search, Settings2, ShieldCheck, TerminalSquare, Server, Check, X, FolderGit2, KeyRound,
 } from 'lucide-react'
 import './App.css'
+import RepoWatch from './pages/RepoWatch'
 import Settings from './pages/Settings'
 import {
   ControlPlaneClient,
@@ -13,7 +14,7 @@ import {
 
 type RunStatus = 'running' | 'paused' | 'completed' | 'failed'
 type NodeStatus = 'completed' | 'active' | 'waiting'
-type View = 'Runs' | 'Projects' | 'Approvals' | 'Config' | 'Settings'
+type View = 'Tasks' | 'Runs' | 'Projects' | 'Approvals' | 'Config' | 'Settings'
 
 interface RunEvent { id: number; time: string; source: string; kind: 'info' | 'success' | 'warning'; message: string }
 
@@ -124,6 +125,7 @@ function App() {
 
   const nav: Array<{ label: View; icon: typeof Activity; badge?: number }> = [
     { label: 'Runs', icon: Activity },
+    { label: 'Tasks', icon: Clock3 },
     { label: 'Projects', icon: Box, badge: projects.length || undefined },
     { label: 'Approvals', icon: ShieldCheck, badge: approvals.length || undefined },
     { label: 'Config', icon: Settings2 },
@@ -169,6 +171,7 @@ function App() {
           </header>
 
           {view === 'Runs' && <RunsView liveRun={liveRun} runtimeSystem={runtimeSystem} progress={progress} workflow={workflow} events={filteredEvents} eventQuery={eventQuery} onEventQuery={setEventQuery} goalDraft={goalDraft} onGoalDraft={setGoalDraft} onStartRun={() => void startRun()} starting={starting} lastEvaluatorLine={lastEvaluatorLine} />}
+          {view === 'Tasks' && <RepoWatch client={client} projects={projects} />}
           {view === 'Projects' && <ProjectsView projects={projects} />}
           {view === 'Approvals' && <ApprovalsView approvals={approvals} onDecide={decide} />}
           {view === 'Config' && <ConfigView config={config} />}
@@ -198,6 +201,7 @@ function findLastEvaluatorLine(lines: string[]): string | null {
 
 function headerTitle(view: View, run: RuntimeRun | null): string {
   if (view === 'Runs') return run?.goal_title ?? 'No active PGE run'
+  if (view === 'Tasks') return 'Repo Watch'
   if (view === 'Projects') return 'Projects'
   if (view === 'Approvals') return 'Approvals'
   return 'Configuration'

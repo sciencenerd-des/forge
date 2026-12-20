@@ -12,6 +12,16 @@ export interface ControlPlaneRun {
   heartbeat_at: string | null
 }
 
+export interface WatchReceipt {
+  id: string
+  project_id: string
+  created_at: string
+  status: 'passed' | 'failed' | 'blocked'
+  reason: string | null
+  commit: string | null
+  checks: Array<{ name: string; exit_code: number }>
+}
+
 export interface Approval {
   id: string
   run_id: string
@@ -107,6 +117,17 @@ export class ControlPlaneClient {
     return this.request('/runtime/runs/start', {
       method: 'POST',
       body: JSON.stringify({ goal }),
+    })
+  }
+
+  listWatchReceipts(): Promise<WatchReceipt[]> {
+    return this.request('/repo-watch/receipts')
+  }
+
+  checkRepo(projectId: string, occurrenceId: string): Promise<WatchReceipt> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/check`, {
+      method: 'POST',
+      body: JSON.stringify({ occurrence_id: occurrenceId }),
     })
   }
 
