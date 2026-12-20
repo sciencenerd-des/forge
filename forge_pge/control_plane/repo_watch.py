@@ -32,7 +32,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def check_checkout(path: str) -> dict:
+def check_checkout(path: str | None) -> dict:
     """Resolve HEAD once and verify that its commit and root tree are readable."""
     rows = []
     commit = None
@@ -40,6 +40,8 @@ def check_checkout(path: str) -> dict:
     def receipt(status: str, reason: str | None = None) -> dict:
         return {"status": status, "reason": reason, "commit": commit, "checks": rows}
 
+    if not path or not path.strip():
+        return receipt("blocked", "The registered checkout is no longer available.")
     try:
         p = Path(path).expanduser().resolve(strict=True)
         git = p / ".git"

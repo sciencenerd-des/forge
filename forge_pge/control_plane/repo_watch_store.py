@@ -32,7 +32,7 @@ def watch_receipts() -> list[dict]:
 
 
 def record_check(
-    project_id: str, occurrence: UUID, repo_path: str, *,
+    project_id: str, occurrence: UUID, repo_path: str | None, *,
     scheduled_for: datetime | None = None, observed_at: datetime | None = None,
 ) -> dict:
     """Deduplicate one occurrence and commit its receipt atomically."""
@@ -58,10 +58,7 @@ def record_check(
             if existing.project_id != project_id:
                 raise ValueError("Occurrence ID already belongs to a different project") from None
             return existing.public()
-        row.result = check_checkout(repo_path) if repo_path else {
-            "status": "blocked", "reason": "The registered checkout is no longer available.",
-            "commit": None, "checks": [],
-        }
+        row.result = check_checkout(repo_path)
         if scheduled_for is not None:
             now = observed_at or datetime.now(UTC)
             row.result = {

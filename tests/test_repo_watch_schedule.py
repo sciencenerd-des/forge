@@ -54,6 +54,8 @@ def test_deferred_check_is_written_once_across_worker_restart(tmp_path, monkeypa
     assert len(rows) == 1
     assert rows[0]["scheduled_for"] == utc(3, 3, 30).isoformat()
     assert rows[0]["status"] == "blocked"
+    assert rows[0]["commit"] is None
+    assert rows[0]["checks"] == []
     assert rows[0]["deferred"] is True
     schedule.remove_schedule("project")
     schedule.run_due_once(utc(4, 5))

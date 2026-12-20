@@ -97,10 +97,13 @@ def run_due_once(now: datetime | None = None) -> None:
             # The store's unique occurrence ID is the concurrency boundary.
             # A deleted checkout still gets an honest blocked receipt.
             with SessionLocal() as db:
+                current = db.get(WatchSchedule, row.project_id)
+                if current is None or current.revision != row.revision:
+                    continue
                 exists = db.get(WatchReceipt, str(occurrence)) is not None
             if not exists:
                 record_check(
-                    row.project_id, occurrence, project_checkout(row.project_id) or "",
+                    row.project_id, occurrence, project_checkout(row.project_id),
                     scheduled_for=due,
                     observed_at=now,
                 )

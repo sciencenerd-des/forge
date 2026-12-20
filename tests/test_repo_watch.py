@@ -20,6 +20,12 @@ def test_real_checkout_and_receipt_survive_session_restart(tmp_path, monkeypatch
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--allow-empty", "-m", "fixture")
     first_pin = git("rev-parse", "HEAD")
+    monkeypatch.chdir(repo)
+    for missing_path in (None, "", " "):
+        missing = check_checkout(missing_path)
+        assert missing["status"] == "blocked"
+        assert missing["commit"] is None
+        assert missing["checks"] == []
     database = "sqlite:///" + str(tmp_path / "watch.db")
     engine = create_engine(database)
     repo_watch_store.Base.metadata.create_all(engine, tables=[repo_watch_store.WatchReceipt.__table__])
