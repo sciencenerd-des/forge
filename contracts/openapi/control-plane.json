@@ -621,6 +621,20 @@
         "title": "ProviderUpdate",
         "type": "object"
       },
+      "RepoWatchRun": {
+        "properties": {
+          "occurrence_id": {
+            "format": "uuid",
+            "title": "Occurrence Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurrence_id"
+        ],
+        "title": "RepoWatchRun",
+        "type": "object"
+      },
       "RunCreate": {
         "properties": {
           "goal_id": {
@@ -1753,6 +1767,90 @@
         "tags": [
           "providers"
         ]
+      }
+    },
+    "/repo-watch/projects/{project_id}/check": {
+      "post": {
+        "operationId": "repo_watch_check_repo_watch_projects__project_id__check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepoWatchRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Repo Watch Check Repo Watch Projects  Project Id  Check Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Check"
+      }
+    },
+    "/repo-watch/receipts": {
+      "get": {
+        "operationId": "repo_watch_receipts_repo_watch_receipts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Repo Watch Receipts Repo Watch Receipts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Receipts"
       }
     },
     "/runs": {
