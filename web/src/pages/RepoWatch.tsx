@@ -10,8 +10,8 @@ export default function RepoWatch({ client, projects }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [plans, setPlans] = useState<WatchSchedule[]>([])
-  const [localTime, setLocalTime] = useState('09:00')
-  const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+  const [scheduleDraft, setScheduleDraft] = useState<{ localTime: string; zone: string } | null>(null)
+  const [defaultZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
   const [plansReady, setPlansReady] = useState(false)
   const [scheduleBusy, setScheduleBusy] = useState(false)
   const [scheduleStatus, setScheduleStatus] = useState('')
@@ -49,10 +49,12 @@ export default function RepoWatch({ client, projects }: {
       if (disable) {
         await client.removeWatchSchedule(project)
         setPlans((rows) => rows.filter((row) => row.project_id !== project))
+        setScheduleDraft(null)
         setScheduleStatus('Daily check disabled.')
       } else {
         const row = await client.saveWatchSchedule(project, localTime, zone)
         setPlans((rows) => [...rows.filter((item) => item.project_id !== project), row])
+        setScheduleDraft(null)
         setScheduleStatus('Daily check saved.')
       }
     } catch {
@@ -63,6 +65,8 @@ export default function RepoWatch({ client, projects }: {
   }
 
   const activePlan = plans.find((row) => row.project_id === project)
+  const localTime = scheduleDraft?.localTime ?? activePlan?.local_time ?? '09:00'
+  const zone = scheduleDraft?.zone ?? activePlan?.zone ?? defaultZone
 
   async function run() {
     const attempt = pending ?? { project, id: crypto.randomUUID() }
@@ -82,7 +86,11 @@ export default function RepoWatch({ client, projects }: {
   return <section aria-label="Repo Watch" className="space-y-4 p-4">
     <p>Read-only Git checks for an existing checkout. This does not run the project test suite.</p>
     <label className="block">Registered project
-      <select className="ml-2 rounded border p-2" value={project} disabled={busy || pending !== null || scheduleBusy} onChange={(e) => setProject(e.target.value)}>
+      <select className="ml-2 rounded border p-2" value={project} disabled={busy || pending !== null || scheduleBusy} onChange={(e) => {
+        setProject(e.target.value)
+        setScheduleDraft(null)
+        setScheduleStatus('')
+      }}>
         <option value="">Choose a project</option>
         {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
@@ -99,9 +107,9 @@ export default function RepoWatch({ client, projects }: {
       <p>Runs while Forge is available. After downtime, only the latest missed occurrence is eligible and will be labeled deferred.</p>
       {activePlan && <p>Enabled at {activePlan.local_time} ({activePlan.zone})</p>}
       <label className="block">Local time <input className="rounded border p-1" type="time" value={localTime}
-        onChange={(e) => setLocalTime(e.target.value)} required /></label>
+        onChange={(e) => setScheduleDraft({ localTime: e.target.value, zone })} required /></label>
       <label className="block">IANA time zone <input className="rounded border p-1" value={zone}
-        onChange={(e) => setZone(e.target.value)} required /></label>
+        onChange={(e) => setScheduleDraft({ localTime, zone: e.target.value })} required /></label>
       <button className="rounded border p-2 disabled:opacity-50" disabled={!project || !localTime || !zone.trim()}
         onClick={() => void updateSchedule()}>Save daily check</button>
       {activePlan && <button className="ml-2 underline" onClick={() => void updateSchedule(true)}>Disable daily check</button>}
