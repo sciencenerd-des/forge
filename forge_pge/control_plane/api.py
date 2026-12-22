@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Security
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, Security
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -18,6 +19,7 @@ from forge_pge.forge_runtime.auth import load_or_create_control_token
 
 from .database import SessionLocal, create_schema
 from .models import ApprovalRecord, RunEventRecord, RunRecord
+from .repo_watch_local import LocalRequest, LocalResult, inspect_local
 from .repo_watch_schedule import (
     project_checkout,
     remove_schedule,
@@ -131,6 +133,48 @@ def translate_errors(error: Exception) -> HTTPException:
 
 class RepoWatchRun(BaseModel):
     occurrence_id: UUID
+
+
+@app.post(
+    "/repo-watch/local-model",
+    dependencies=[Depends(require_control_token)],
+    openapi_extra={
+        "parameters": [{
+            "in": "header", "name": "X-Forge-Unsloth", "required": True,
+            "schema": {"type": "string", "format": "password", "maxLength": 512},
+        }],
+        "requestBody": {"required": True, "content": {
+            "application/json": {"schema": LocalRequest.model_json_schema()},
+        }},
+    },
+)
+async def repo_watch_local_model(request: Request, response: Response) -> LocalResult:
+    """Send the transient local key in X-Forge-Unsloth, never in the body or URL."""
+    response.headers["Cache-Control"] = "no-store"
+    local = r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]{1,5})?"
+    origin = request.headers.get("origin")
+    if (
+        not request.client or request.client.host not in {"127.0.0.1", "::1"}
+        or not re.fullmatch(local, request.headers.get("host", ""))
+        or (origin is not None and not re.fullmatch("https?://" + local, origin))
+        or request.headers.get("sec-fetch-site") not in (None, "same-origin")
+    ):
+        raise HTTPException(403, "Local console required")
+    keys = request.headers.getlist("x-forge-unsloth")
+    if len(keys) != 1 or not re.fullmatch(r"[!-~]{1,512}", keys[0]):
+        raise HTTPException(400, "A local Unsloth key is required")
+    # FastAPI validation details normally include rejected input. Do not reflect
+    # arbitrary values here, even if someone puts their key in the wrong field.
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 2048:
+            raise HTTPException(413, "Local request too large")
+        raw.extend(chunk)
+    try:
+        body = LocalRequest.model_validate_json(raw)
+    except ValueError:
+        raise HTTPException(422, "Invalid local model options") from None
+    return await inspect_local(body, keys[0])
 
 
 @app.get("/repo-watch/receipts", dependencies=[Depends(require_control_token)])

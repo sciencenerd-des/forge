@@ -12,6 +12,29 @@ export interface ControlPlaneRun {
   heartbeat_at: string | null
 }
 
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh'
+
+export interface ExplanationOptions {
+  receipt_id: string
+  model: string
+  effort?: Effort
+  budget: number
+  generation: number
+}
+
+export interface LocalResult {
+  status: 'ready' | 'complete' | 'blocked'
+  phase: 'connection' | 'receipt' | 'count' | 'generation' | 'validation'
+  message: string
+  model: string | null
+  context: number | null
+  reasoning: boolean
+  input_tokens: number | null
+  completion_tokens: number | null
+  finish: 'stop' | 'length' | 'tool_calls' | 'other' | null
+  elapsed_ms: number
+}
+
 export interface WatchReceipt {
   id: string
   project_id: string
@@ -126,6 +149,16 @@ export class ControlPlaneClient {
     return this.request('/runtime/runs/start', {
       method: 'POST',
       body: JSON.stringify({ goal }),
+    })
+  }
+
+  async localModel(key: string, options?: ExplanationOptions): Promise<LocalResult> {
+    if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      throw new Error('Local console required')
+    }
+    return this.request('/repo-watch/local-model', {
+      method: 'POST', headers: { 'X-Forge-Unsloth': key }, body: JSON.stringify(options ?? {}),
+      redirect: 'error', cache: 'no-store', mode: 'same-origin', signal: AbortSignal.timeout(125000),
     })
   }
 

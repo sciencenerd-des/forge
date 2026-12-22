@@ -496,6 +496,110 @@
         "title": "LeaseHeartbeat",
         "type": "object"
       },
+      "LocalResult": {
+        "properties": {
+          "completion_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Tokens"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "elapsed_ms": {
+            "default": 0,
+            "title": "Elapsed Ms",
+            "type": "integer"
+          },
+          "finish": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stop",
+                  "length",
+                  "tool_calls",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finish"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "message": {
+            "default": "Local service unavailable.",
+            "title": "Message",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "phase": {
+            "default": "connection",
+            "enum": [
+              "connection",
+              "receipt",
+              "count",
+              "generation",
+              "validation"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "reasoning": {
+            "default": false,
+            "title": "Reasoning",
+            "type": "boolean"
+          },
+          "status": {
+            "default": "blocked",
+            "enum": [
+              "ready",
+              "complete",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "LocalResult",
+        "type": "object"
+      },
       "ProviderListOut": {
         "properties": {
           "profiles": {
@@ -1788,6 +1892,112 @@
         "tags": [
           "providers"
         ]
+      }
+    },
+    "/repo-watch/local-model": {
+      "post": {
+        "description": "Send the transient local key in X-Forge-Unsloth, never in the body or URL.",
+        "operationId": "repo_watch_local_model_repo_watch_local_model_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Forge-Unsloth",
+            "required": true,
+            "schema": {
+              "format": "password",
+              "maxLength": 512,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "budget": {
+                    "default": 4096,
+                    "maximum": 131072,
+                    "minimum": 256,
+                    "title": "Budget",
+                    "type": "integer"
+                  },
+                  "effort": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Effort"
+                  },
+                  "generation": {
+                    "default": 512,
+                    "maximum": 2048,
+                    "minimum": 64,
+                    "title": "Generation",
+                    "type": "integer"
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Model"
+                  },
+                  "receipt_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Receipt Id"
+                  }
+                },
+                "title": "LocalRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Local Model"
       }
     },
     "/repo-watch/projects/{project_id}/check": {

@@ -1,3 +1,4 @@
+import LocalModel from './LocalModel'
 import { useEffect, useState } from 'react'
 import type { ControlPlaneClient, ProjectSummary, WatchReceipt, WatchSchedule } from '../lib/control-plane'
 
@@ -115,6 +116,7 @@ export default function RepoWatch({ client, projects }: {
       {activePlan && <button className="ml-2 underline" onClick={() => void updateSchedule(true)}>Disable daily check</button>}
       {scheduleStatus && <p role="status">{scheduleStatus}</p>}
     </fieldset>
+    <LocalModel client={client} receipts={receipts} />
     <h2 className="text-lg font-bold">Saved receipts</h2>
     {historyError && <p role="status">Could not load saved history.</p>}
     {!historyError && receipts.length === 0 && <p>No saved receipts.</p>}

@@ -159,7 +159,7 @@ function App() {
         <main className="min-w-0 border-t-3 border-black">
           <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-white/8 bg-[#0d1013]/90 px-4 py-3 backdrop-blur md:px-6">
             <div className="min-w-0">
-              <div className="flex items-center gap-2"><span className={`status-dot ${status}`} /><span className="font-mono text-sm uppercase tracking-widest text-slate-400">{view === 'Runs' ? (liveRun?.status ?? status) : view}</span><span className="text-slate-700">/</span><span className="font-mono text-sm text-slate-500">{view === 'Runs' ? (liveRun?.id?.slice(0, 12) ?? 'idle') : view === 'Tasks' ? 'Local checks · No model calls' : provLabel(config)}</span></div>
+              <div className="flex items-center gap-2"><span className={`status-dot ${status}`} /><span className="font-mono text-sm uppercase tracking-widest text-slate-400">{view === 'Runs' ? (liveRun?.status ?? status) : view}</span><span className="text-slate-700">/</span><span className="font-mono text-sm text-slate-500">{view === 'Runs' ? (liveRun?.id?.slice(0, 12) ?? 'idle') : view === 'Tasks' ? 'Local Git checks · Optional explanation' : provLabel(config)}</span></div>
               <h1 className="run-title mt-1 truncate text-xl font-semibold text-white md:text-2xl">{headerTitle(view, liveRun)}</h1>
               {controlError && <div role="alert" className="mt-1 text-sm font-semibold text-red-700">{controlError}</div>}
             </div>
