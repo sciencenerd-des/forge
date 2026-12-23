@@ -54,6 +54,17 @@ export interface InboxSession {
   created_at: string
 }
 
+export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1'
+export interface SandboxScope {
+  commit: string
+  archive_sha256: string
+  archive_bytes: number
+  image_id: string
+  command: string
+  runner_sha256: string
+  limits: Record<string, number>
+}
+
 export interface InboxTask {
   id: string
   session_id: string
@@ -61,13 +72,17 @@ export interface InboxTask {
   action: string
   checkout: string
   digest: string
-  state: 'pending' | 'approved' | 'denied' | 'revoked' | 'expired' | 'complete'
+  state: 'pending' | 'approved' | 'denied' | 'revoked' | 'expired' | 'checking' | 'complete'
   created_at: string
   expires_at: string
   decided_at: string | null
   revoked_at: string | null
   completed_at: string | null
-  receipt: WatchReceipt | null
+  receipt: (WatchReceipt & { sandbox?: SandboxScope | null }) | null
+  sandbox: SandboxScope | null
+  claimed_at: string | null
+  recover_after: string | null
+  recoverable: boolean
 }
 
 export interface WatchSchedule {
@@ -236,8 +251,8 @@ export class ControlPlaneClient {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`)
   }
 
-  createInboxTask(sessionId: string, id: string): Promise<InboxTask> {
-    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id }) })
+  createInboxTask(sessionId: string, id: string, action: InboxAction): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id, action }) })
   }
 
   decideInboxTask(sessionId: string, taskId: string, digest: string, approved: boolean): Promise<InboxTask> {
@@ -247,6 +262,11 @@ export class ControlPlaneClient {
 
   revokeInboxTask(sessionId: string, taskId: string, digest: string): Promise<InboxTask> {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/revoke`,
+      { method: 'POST', body: JSON.stringify({ digest }) })
+  }
+
+  recoverInboxTask(sessionId: string, taskId: string, digest: string): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/recover`,
       { method: 'POST', body: JSON.stringify({ digest }) })
   }
 

@@ -158,3 +158,52 @@ Existing token authentication also protects the new HTTP routes. This is not
 yet a multi-account authorization layer, raw conversation tree, automated
 agent launch or a general external action approval system. The latter must
 wait for scoped PGE execution and permission enforcement.
+
+## Pinned sandbox test milestone
+
+The session inbox now supports a second explicit action, **offline pinned
+pytest**. Requesting the task reads the registered standalone checkout's
+HEAD, builds a bounded Git archive from that exact commit, validates entries
+without extracting on the host, and resolves the existing local
+`forge-sandbox:latest` image tag to its immutable image ID. The user reviews
+the commit, archive SHA-256 and size, image ID, fixed command, runner SHA-256 and resource
+limits before approval. If Git, Docker or the existing local image is not
+available, Forge cannot form a meaningful approval scope and reports a
+blocked request; it never pulls/builds an image automatically.
+
+After approval (which can be revoked before execution), the run endpoint
+atomically commits a one-shot claim before calling Docker. Duplicate requests
+return the in-progress task or its final receipt; they do not start a second
+container. The approved Git archive is reconstructed, checked byte-for-byte
+by SHA-256 and size, and the immutable image ID is rechecked. A later HEAD
+change does not change the approved snapshot. A changed checkout, archive or
+image never silently substitutes new inputs. If a process disappears after
+claim, the operator can resolve the expired claim to an honest blocked
+receipt after 120 seconds; the original task is never automatically rerun.
+An interrupted claim does not prove whether a container started or tests ran.
+A fresh task and fresh approval are needed for another attempt.
+
+The fixed command is `/usr/bin/python3 -I -B -m pytest -q -c /dev/null -p
+no:cacheprovider tests`, in a new non-root container using an already-present
+trusted image. Git archive input is limited to 16 MiB and 3,000 regular-file or
+directory entries. There is no host extraction, host bind mount, Docker
+socket mount, host shell fallback, image pull, network, dependency install,
+model call, or source export. The container has a read-only root, small
+ephemeral tmpfs workspaces, dropped capabilities, no new privileges, 1 CPU,
+512 MiB memory, 64 pids, an in-container 30-second watchdog and bounded client
+wait/output. The test subprocess has a scrubbed environment and suppresses
+test logs. Only the fixed wrapper's exit evidence is persisted: 0 passed,
+1 failed; missing tests, timeout, runner errors or unexpected output are
+blocked, not passed. This records process evidence, not an independent
+verification of adversarial or weak project tests. The locally tagged image
+must be a trusted operator-built Forge sandbox.
+
+This is an actual bounded repository test action, not a full PGE coding run.
+The earlier PGE launch endpoint creates a goal before spawn, the detached
+launcher uses a shared unlocked manifest and picks the newest project goal,
+and process environment and sync-to-host paths need isolation redesign.
+Do not attach that launcher directly to inbox approval. The next milestone is
+an explicit immutable goal/input ID and durable launch ledger, isolated
+workspace artifact/diff receipts with opt-in export, and exact local provider
+configuration without automatic cloud fallback. A verified test receipt can
+inform that work but never grants arbitrary tool or shell authority.

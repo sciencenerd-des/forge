@@ -24,7 +24,7 @@ def setup_inbox(tmp_path, monkeypatch):
                     "commit", "--allow-empty", "-m", "fixture"], cwd=repo, check=True, capture_output=True)
     url = "sqlite:///" + str(tmp_path / "inbox.db")
     engine = create_engine(url)
-    inbox.Base.metadata.create_all(engine, tables=[inbox.InboxSession.__table__, inbox.InboxTask.__table__])
+    inbox.Base.metadata.create_all(engine, tables=[inbox.InboxSession.__table__, inbox.InboxTask.__table__, inbox.SandboxJob.__table__])
     monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
     monkeypatch.setattr(inbox, "project_checkout", lambda project: str(repo) if project == "fixture" else None)
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "fixture-inbox-token")
@@ -191,3 +191,135 @@ def test_revoke_is_terminal_and_competes_atomically_with_run(setup_inbox):
     final = client.get(url, headers=HEADERS).json()[0]
     assert final["state"] in {"complete", "revoked"}
     assert bool(final["receipt"]) == (final["state"] == "complete")
+
+
+def pinned_task(client, monkeypatch, repo):
+    from forge_pge.control_plane import pinned_sandbox
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_fixture.py").write_text("def test_fixture(): assert 2+2==4\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-m", "test fixture"], cwd=repo, check=True, capture_output=True)
+    monkeypatch.setattr(pinned_sandbox, "local_image", lambda: "sha256:" + "a" * 64)
+    session_id = str(uuid4())
+    assert client.post("/inbox/sessions", headers=HEADERS,
+                       json={"id": session_id, "project_id": "fixture", "title": "Pinned tests"}).status_code == 201
+    url = f"/inbox/sessions/{session_id}/tasks"
+    body = {"id": str(uuid4()), "action": inbox.TEST_ACTION}
+    response = client.post(url, headers=HEADERS, json=body)
+    assert response.status_code == 201, response.text
+    task = response.json()
+    assert client.post(url, headers=HEADERS, json=body).json() == task
+    return url, task
+
+
+def test_sandbox_claim_is_durable_one_shot_and_replay_safe(setup_inbox, monkeypatch):
+    client, engine, repo = setup_inbox
+    url, task = pinned_task(client, monkeypatch, repo)
+    action = url + "/" + task["id"]
+    scope = {"digest": task["digest"]}
+    called = []
+    entered, release = Event(), Event()
+    def runner(checkout, pinned, task_id, deadline):
+        called.append(task_id)
+        with inbox.SessionLocal() as other:
+            saved = other.get(inbox.InboxTask, task_id)
+            assert saved.state == "checking" and saved.sandbox_job.claimed_at
+            assert deadline == saved.sandbox_job.recover_after
+        assert pinned == task["sandbox"]
+        entered.set()
+        assert release.wait(5)
+        return {"status": "passed", "reason": None, "commit": pinned["commit"],
+                "checks": [{"name": pinned["command"], "exit_code": 0}], "sandbox": pinned}
+    monkeypatch.setattr(inbox, "run_pinned", runner)
+    assert client.post(action + "/run", headers=HEADERS, json=scope).status_code == 409
+    assert not called
+    assert client.post(action + "/decision", headers=HEADERS, json={**scope, "approved": True}).status_code == 200
+    assert not called
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(client.post, action + "/run", headers=HEADERS, json=scope)
+        assert entered.wait(5)
+        repeated = client.post(action + "/run", headers=HEADERS, json=scope)
+        assert repeated.json()["state"] == "checking"
+        assert client.post(action + "/revoke", headers=HEADERS, json=scope).status_code == 409
+        assert client.post(action + "/recover", headers=HEADERS, json=scope).status_code == 409
+        release.set()
+        completed = first.result(10).json()
+    assert completed["receipt"]["status"] == "passed" and len(called) == 1
+    database = str(engine.url)
+    engine.dispose()
+    reopened = create_engine(database)
+    monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=reopened, expire_on_commit=False))
+    assert TestClient(app).post(action + "/run", headers=HEADERS, json=scope).json() == completed
+    assert len(called) == 1
+    reopened.dispose()
+
+
+def test_expired_claim_recovery_never_executes_again(setup_inbox, monkeypatch):
+    client, engine, repo = setup_inbox
+    url, task = pinned_task(client, monkeypatch, repo)
+    action = url + "/" + task["id"]
+    scope = {"digest": task["digest"]}
+    assert client.post(action + "/decision", headers=HEADERS, json={**scope, "approved": True}).status_code == 200
+    # Simulate a process dying after its committed launch claim, before receipt.
+    with inbox.SessionLocal() as db:
+        row = db.get(inbox.InboxTask, task["id"])
+        row.state = "checking"
+        row.sandbox_job.claimed_at = "2000-01-01T00:00:00.000000+00:00"
+        row.sandbox_job.recover_after = "2000-01-01T00:02:00.000000+00:00"
+        db.commit()
+    database = str(engine.url)
+    engine.dispose()
+    reopened = create_engine(database)
+    monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=reopened, expire_on_commit=False))
+    client = TestClient(app)
+    monkeypatch.setattr(inbox, "run_pinned", lambda *_: pytest.fail("claim must never relaunch"))
+    assert client.post(action + "/run", headers=HEADERS, json=scope).json()["state"] == "checking"
+    recovered = client.post(action + "/recover", headers=HEADERS, json=scope).json()
+    assert recovered["receipt"]["status"] == "blocked" and recovered["receipt"]["checks"] == []
+    assert client.post(action + "/run", headers=HEADERS, json=scope).json() == recovered
+    assert client.post(action + "/recover", headers=HEADERS, json=scope).json() == recovered
+    reopened.dispose()
+
+
+def test_sandbox_launch_error_persists_blocked_receipt(setup_inbox, monkeypatch):
+    client, _, repo = setup_inbox
+    url, task = pinned_task(client, monkeypatch, repo)
+    action = url + "/" + task["id"]
+    scope = {"digest": task["digest"]}
+    assert client.post(action + "/decision", headers=HEADERS, json={**scope, "approved": True}).status_code == 200
+    def failure(*_args):
+        raise RuntimeError("synthetic failed launch")
+    monkeypatch.setattr(inbox, "run_pinned", failure)
+    result = client.post(action + "/run", headers=HEADERS, json=scope).json()
+    assert result["state"] == "complete" and result["receipt"]["status"] == "blocked"
+    assert result["receipt"]["checks"] == []
+    assert client.post(action + "/run", headers=HEADERS, json=scope).json() == result
+
+
+def test_sandbox_scope_and_revocation_fail_closed(setup_inbox, monkeypatch):
+    client, _, repo = setup_inbox
+    url, task = pinned_task(client, monkeypatch, repo)
+    action = url + "/" + task["id"]
+    scope = {"digest": task["digest"]}
+    monkeypatch.setattr(inbox, "run_pinned", lambda *_: pytest.fail("unapproved/revoked task must not launch"))
+    assert client.post(action + "/decision", headers=HEADERS,
+                       json={"digest": "0" * 64, "approved": True}).status_code == 409
+    assert client.post(url, headers=HEADERS, json={"id": task["id"]}).status_code == 409
+    assert client.post(action + "/decision", headers=HEADERS, json={**scope, "approved": True}).status_code == 200
+    assert client.post(action + "/revoke", headers=HEADERS, json=scope).json()["state"] == "revoked"
+    assert client.post(action + "/run", headers=HEADERS, json=scope).status_code == 409
+
+
+def test_missing_image_cannot_make_an_unbound_approval(setup_inbox, monkeypatch):
+    client, _, _ = setup_inbox
+    session = str(uuid4())
+    assert client.post("/inbox/sessions", headers=HEADERS,
+                       json={"id": session, "project_id": "fixture", "title": "No image"}).status_code == 201
+    def unavailable(_checkout):
+        raise inbox.ScopeUnavailable("Local Forge sandbox image unavailable")
+    monkeypatch.setattr(inbox, "prepare_scope", unavailable)
+    url = f"/inbox/sessions/{session}/tasks"
+    response = client.post(url, headers=HEADERS, json={"id": str(uuid4()), "action": inbox.TEST_ACTION})
+    assert response.status_code == 409
+    assert client.get(url, headers=HEADERS).json() == []
