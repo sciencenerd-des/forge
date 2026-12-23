@@ -121,7 +121,7 @@ export interface RuntimeRun {
   file_count: number
   test_count: number
   log_tail: string[]
-  model: string
+  model: string | null
 }
 
 export interface RuntimeSystem {
@@ -183,7 +183,7 @@ export class ControlPlaneClient {
     return this.request(`/runtime/runs/${encodeURIComponent(projectId)}/stop`, { method: 'POST' })
   }
 
-  startRun(goal: string): Promise<{ status: string; run_id: string }> {
+  startRun(goal: string): Promise<{ status: string; run_id: string; started: boolean; already_running: boolean }> {
     return this.request('/runtime/runs/start', {
       method: 'POST',
       body: JSON.stringify({ goal }),
@@ -277,6 +277,8 @@ export class ControlPlaneClient {
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(`${this.baseUrl}${path}`, {
+      signal: AbortSignal.timeout(init.method ? 125000 : 12000),
+      cache: 'no-store',
       ...init,
       headers: {
         ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
@@ -285,8 +287,9 @@ export class ControlPlaneClient {
       },
     })
     if (!response.ok) {
-      const detail = await response.text()
-      throw new Error(`Control plane returned ${response.status}: ${detail.slice(0, 500)}`)
+      const { detail } = await response.json().catch(() => ({}))
+      const message = typeof detail === 'string' ? detail.slice(0, 500) : 'Control plane unavailable'
+      throw new Error(`${message} (HTTP ${response.status})`)
     }
     return response.json() as Promise<T>
   }

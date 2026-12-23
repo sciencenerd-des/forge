@@ -1,0 +1,455 @@
+// Real Vite entry and Chromium. Synthetic, same-origin API only.
+import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+import { randomUUID } from 'node:crypto'
+
+process.env.FORGE_CONTROL_TOKEN = 'synthetic'
+process.env.FORGE_CONTROL_URL = 'http://127.0.0.1:1'
+const server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+await server.listen()
+const origin = server.resolvedUrls.local[0]
+const screens = process.env.FORGE_UI_SCREENSHOTS
+const stamp = '2026-07-10T10:30:00Z'
+const checkout = '/fixtures/orbit'
+const project = {
+  id: 'orbit',
+  name: 'Orbit API',
+  repo_path: checkout,
+  goal_count: 1,
+  active_goal: 'Review token rotation',
+  active_goal_status: 'blocked',
+  task_total: 7,
+  task_completed: 4,
+}
+const profiles = {
+  default: {
+    base_url: 'http://localhost:11434/v1',
+    model: 'fixture-model',
+    api_key: '••••',
+    auth_mode: 'api_key',
+  },
+}
+const commit = 'e2b9417c'.repeat(5)
+const receipt = {
+  id: randomUUID(),
+  project_id: 'orbit',
+  created_at: stamp,
+  commit,
+  status: 'passed',
+  reason: null,
+  checks: [
+    { name: 'Resolve HEAD commit', exit_code: 0 },
+    { name: 'Read pinned root tree', exit_code: 0 },
+  ],
+}
+const sandbox = {
+  commit,
+  archive_sha256: '3'.repeat(64),
+  archive_bytes: 4096,
+  image_id: 'sha256:' + 'a'.repeat(64),
+  runner_sha256: '2'.repeat(64),
+  command: '/usr/bin/python3 -I -B -m pytest -q -c /dev/null -p no:cacheprovider tests',
+  limits: { seconds: 30, memory_mb: 512, cpus: 1 },
+}
+const sessions = []
+const tasks = []
+function task(session_id, id, action) {
+  return {
+    id,
+    session_id,
+    project_id: 'orbit',
+    action,
+    checkout,
+    digest: 'e'.repeat(64),
+    state: 'pending',
+    created_at: stamp,
+    expires_at: '2099-07-10T11:30:00Z',
+    sandbox: action === 'sandbox.pytest_tests.v1' ? sandbox : null,
+    receipt: null,
+  }
+}
+for (const [title, state, test] of [
+  ['Check the release branch', 'pending', false],
+  ['Run the parser regression suite', 'passed', true],
+  ['Inspect the latest commit', 'approved', false],
+  ['Validate the migration tests', 'blocked', true],
+]) {
+  const s = { id: randomUUID(), project_id: 'orbit', title, created_at: stamp }
+  sessions.push(s)
+  const t = task(s.id, randomUUID(), test ? 'sandbox.pytest_tests.v1' : 'repo_watch.check_head.v1')
+  if (test) {
+    t.state = 'complete'
+    t.receipt = {
+      ...receipt,
+      status: state,
+      sandbox,
+      checks: state === 'passed' ? [{ name: sandbox.command, exit_code: 0 }] : [],
+      reason: state === 'blocked' ? 'Image unavailable' : null,
+    }
+  } else t.state = state
+  tasks.push(t)
+}
+const run = {
+  id: 'run-082',
+  project_id: 'orbit',
+  project_name: 'Orbit API',
+  goal_title: 'Review token rotation',
+  status: 'complete_unverified',
+  current_node: 'evaluator',
+  batch: 8,
+  pid: null,
+  updated_at: stamp,
+  active_task: 'Review error responses',
+  attempt_count: 2,
+  no_progress_count: 1,
+  task_total: 7,
+  task_completed: 4,
+  file_count: 24,
+  test_count: 16,
+  log_tail: ['Executor completed task', 'Evaluator replay unavailable'],
+  model: null,
+}
+let runtimeRequests = []
+let plans = [],
+  offline = false,
+  stale = false,
+  modelState = 'ready',
+  rejectTask = false
+const writes = [],
+  unexpected = []
+const loaded = {
+  status: 'ready',
+  phase: 'connection',
+  model: 'Fixture Muse',
+  context: 8192,
+  reasoning: true,
+  elapsed_ms: 74,
+  message: 'Connected. Choose a saved receipt.',
+}
+async function intercept(route) {
+  const req = route.request(),
+    url = req.url()
+  if (!url.startsWith(origin)) {
+    unexpected.push(url)
+    return route.abort()
+  }
+  if (!url.startsWith(origin + 'api/')) return route.continue()
+  const path = url.slice(origin.length + 3)
+  const method = req.method()
+  const body = req.postDataJSON()
+  const send = (json, status = 200) => route.fulfill({ json, status })
+  if (method !== 'GET') writes.push(path)
+  if (offline) return send({}, 503)
+  if (path === '/runtime/projects')
+    return send([
+      project,
+      {
+        ...project,
+        id: 'docs',
+        name: 'Atlas Docs',
+        repo_path: '/fixtures/atlas',
+        active_goal: null,
+        active_goal_status: null,
+        goal_count: 0,
+        task_total: 0,
+        task_completed: 0,
+      },
+    ])
+  if (path === '/runtime/system')
+    return send({
+      control_plane: { status: 'running', pid: 42 },
+      gateway: { status: 'stopped' },
+      active_pge_runs: 0,
+    })
+  if (path === '/runtime/runs') return send([run])
+  if (path === '/runtime/config')
+    return send({
+      home: '/fixture',
+      workspaces: '/fixture/work',
+      database: 'fixture.db',
+      default_project: 'orbit',
+      roles: { executor: 'fixture-model' },
+      provider: { kind: 'local', base_url: 'http://localhost:11434/v1', model: 'fixture-model' },
+    })
+  if (path === '/approvals?status=pending') return send(runtimeRequests)
+  if (path === '/approvals/sample/decision') {
+    assert.deepEqual(body, { approved: false, actor: 'web-operator', reason: 'Outside scope' })
+    runtimeRequests = []
+    return send({ status: 'denied' })
+  }
+  if (path === '/runtime/runs/orbit/stop') {
+    run.pid = null
+    run.status = 'stopped'
+    return send({ status: 'stopped' })
+  }
+  if (path === '/inbox/sessions') {
+    if (method === 'GET') return send(sessions)
+    sessions.unshift({ ...body, created_at: stamp })
+    return send(sessions[0], 201)
+  }
+  if (path.startsWith('/inbox/sessions/')) {
+    const [, , , sid, , id, op] = path.split('/')
+    if (method === 'GET') return stale ? send({}, 503) : send(tasks.filter((t) => t.session_id === sid))
+    if (!id) {
+      if (rejectTask) return send({ detail: 'Local image unavailable' }, 409)
+      tasks.unshift(task(sid, body.id, body.action))
+      return send(tasks[0], 201)
+    }
+    const t = tasks.find((t) => t.id === id && t.session_id === sid)
+    assert.equal(body.digest, t.digest)
+    if (op === 'decision') {
+      assert.equal(t.state, 'pending')
+      t.state = body.approved ? 'approved' : 'denied'
+    }
+    if (op === 'revoke') {
+      assert.equal(t.state, 'approved')
+      t.state = 'revoked'
+    }
+    if (op === 'recover') {
+      assert(t.recoverable)
+      t.state = 'complete'
+      t.receipt = {
+        ...receipt,
+        sandbox,
+        status: 'blocked',
+        checks: [],
+        reason: 'Interrupted claim',
+        cleanup: 'unconfirmed',
+      }
+    }
+    if (op === 'run') {
+      assert.equal(t.state, 'approved')
+      t.state = 'complete'
+      t.receipt = t.sandbox
+        ? {
+            ...receipt,
+            sandbox,
+            status: 'blocked',
+            checks: [],
+            reason: 'Container unavailable',
+            cleanup: 'unconfirmed',
+          }
+        : receipt
+    }
+    return send(t)
+  }
+  if (path === '/repo-watch/schedules') return send(plans)
+  if (path === '/repo-watch/projects/orbit/schedule') {
+    plans = method === 'PUT' ? [{ project_id: 'orbit', ...body }] : []
+    return send(plans[0] ?? { enabled: false })
+  }
+  if (path === '/repo-watch/projects/orbit/check') return send(receipt)
+  if (path === '/repo-watch/receipts') return send([receipt])
+  if (path === '/repo-watch/local-model') {
+    assert.equal(req.headers()['x-forge-unsloth'], 'synthetic')
+    if (modelState === 'error') return send({}, 502)
+    if (modelState === 'blocked')
+      return send({ ...loaded, status: 'blocked', message: 'Loaded model changed. Reconnect.' })
+    if (!body.receipt_id) return send(loaded)
+    assert.deepEqual(body, {
+      receipt_id: receipt.id,
+      model: loaded.model,
+      effort: 'high',
+      budget: 2048,
+      generation: 512,
+    })
+    return send({
+      ...loaded,
+      status: 'complete',
+      phase: 'validation',
+      input_tokens: 120,
+      completion_tokens: 14,
+      finish: 'stop',
+      message: 'Resolve HEAD commit exited 0.',
+    })
+  }
+  if (path === '/providers') return send({ version: 1, profiles })
+  if (path === '/providers/default/test') return send({ status: 'auth_error' })
+  if (path === '/providers/default') {
+    profiles.default = { ...profiles.default, ...body }
+    return send(profiles.default)
+  }
+  unexpected.push(path)
+  return send({}, 404)
+}
+
+let browser
+try {
+  browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome' })
+  const page = await browser.newPage({ reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' })
+  page.setDefaultTimeout(7000)
+  page.on('pageerror', (e) => unexpected.push(e.message))
+  await page.route('**/*', intercept)
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const label = (name) => page.getByLabel(name, { exact: true })
+  const show = (text) => page.locator('main').getByText(text, { exact: false }).first().waitFor()
+  const open = async (path, text) => {
+    await page.goto(origin + '#' + path)
+    await show(text)
+  }
+  const snap = async (name, width) => {
+    await page.evaluate(() => document.fonts.ready)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, name)
+    if (width <= 768) assert(!(await page.locator('.brand').isVisible()))
+    if (screens)
+      await page.screenshot({ path: screens + '/' + name + '-' + width + '.png', fullPage: false })
+  }
+  if (screens) await mkdir(screens, { recursive: true })
+  for (const width of [1440, 768, 360]) {
+    await page.setViewportSize({ width, height: width === 360 ? 800 : 900 })
+    for (const [path, text] of [
+      ['goals', 'Check the release branch'],
+      ['projects', 'No runtime goal'],
+      ['approvals', 'Approve Git check'],
+      ['runs', 'Evaluator replay unavailable'],
+      ['watch', 'Daily schedule'],
+      ['watch/model', 'Unsloth API key'],
+      ['settings', 'Base URL'],
+      ['settings/config', 'Storage'],
+      ['goals/' + sessions[1].id, 'Test process evidence'],
+    ]) {
+      await open(path, text)
+      await snap(path.startsWith('goals/') ? 'receipt' : path.replace('/', '-'), width)
+    }
+  }
+  assert.deepEqual(writes, [])
+  await page.getByRole('navigation').getByRole('link', { name: 'Goals & tasks' }).press('Enter')
+  await show('General coding and diff export')
+  await label('Project').selectOption('orbit')
+  await label('Goal title').fill('Check a local fixture')
+  await label('Goal title').press('Control+Enter')
+  await button('Approve Git check').waitFor()
+  assert.equal(writes.length, 2)
+  await button('Approve Git check').click()
+  await button('Revoke approval').click()
+  await page.reload()
+  await show('revoked')
+  assert(!writes.some((p) => p.endsWith('/run')))
+  await button('Review scope').click()
+  await button('Approve Git check').click()
+  await button('Run approved check').click()
+  await show('Git metadata only')
+  await page.reload()
+  await show('Git metadata only')
+  assert.equal(writes.filter((p) => p.endsWith('/run')).length, 1)
+  await page.getByRole('radio', { name: /Pinned pytest/ }).check()
+  rejectTask = true
+  await button('Review scope').click()
+  await show('Local image unavailable')
+  rejectTask = false
+  await button('Review scope').click()
+  await button('Approve pinned test').click()
+  await button('Run approved test').click()
+  await show('Container unavailable')
+  await show('unconfirmed')
+  await button('Review scope').click()
+  await button('Deny').click()
+  await show('denied')
+  const interrupted = task(sessions[0].id, randomUUID(), 'sandbox.pytest_tests.v1')
+  Object.assign(interrupted, { state: 'checking', recoverable: false, recover_after: stamp })
+  tasks.unshift(interrupted)
+  await page.reload()
+  await show('Claim saved')
+  assert(await button('Resolve interrupted claim').isDisabled())
+  interrupted.recoverable = true
+  await button('Refresh workspace').click()
+  await button('Resolve interrupted claim').click()
+  await show('Interrupted claim')
+  assert.equal(writes.filter((p) => p.endsWith('/run')).length, 2)
+  stale = true
+  await button('Refresh workspace').click()
+  await show('Some task histories')
+  assert.equal(await button('Approve Git check').count(), 0)
+  stale = false
+  runtimeRequests = [
+    {
+      id: 'sample',
+      run_id: run.id,
+      action_type: 'Fixture request',
+      action_preview: { operation: 'fixture' },
+      risk: 'high',
+      requested_by: 'fixture',
+      expires_at: stamp,
+    },
+  ]
+  await open('approvals', 'Approvals')
+  await button('Refresh workspace').click()
+  await show('Runtime requests')
+  assert(await button('Approve runtime action').isDisabled())
+  await label('Decision reason').fill('Outside scope')
+  await page
+    .locator('article')
+    .filter({ hasText: 'Fixture request' })
+    .getByRole('button', { name: 'Deny' })
+    .click()
+  await page.getByText('Runtime requests').waitFor({ state: 'hidden' })
+  run.pid = 123
+  run.status = 'running'
+  await open('runs', 'Log tail')
+  await button('Stop run').click()
+  await button('Cancel').click()
+  assert(!writes.includes('/runtime/runs/orbit/stop'))
+  await button('Stop run').click()
+  await button('Confirm stop').click()
+  await show('stopped')
+  await page.getByText('Legacy PGE launcher').click()
+  await label('Legacy goal').fill('Synthetic legacy draft')
+  await button('Review legacy launch').click()
+  await button('Cancel').click()
+  await open('watch', 'Daily schedule')
+  await label('Registered project').selectOption('orbit')
+  await button('Save daily check').click()
+  await show('Daily check saved')
+  await button('Disable daily check').click()
+  await show('Daily check disabled')
+  await button('Review one-time check').click()
+  await button('Run Git check now').click()
+  await show('Git metadata only')
+  await open('watch/model', 'Unsloth API key')
+  const connect = async () => {
+    await label('Unsloth API key').fill('synthetic')
+    await button('Connect').click()
+  }
+  await connect()
+  await show('8,192 tokens')
+  await label('Reasoning effort').selectOption('high')
+  await label('Forge budget (tokens)').fill('256')
+  assert(await button('Explain receipt').isDisabled())
+  await label('Forge budget (tokens)').fill('2048')
+  await button('Explain receipt').click()
+  await show('Resolve HEAD commit exited 0.')
+  await snap('connected', 360)
+  modelState = 'blocked'
+  await button('Explain receipt').click()
+  await show('Loaded model changed')
+  modelState = 'error'
+  await connect()
+  await show('Connection unavailable')
+  assert.equal(await label('Unsloth API key').inputValue(), '')
+  await open('settings', 'Base URL')
+  assert.equal(await label('Model').inputValue(), 'fixture-model')
+  await button('Test connection').click()
+  await show('auth error')
+  await label('Model').fill('updated')
+  assert.equal(await page.getByText('auth error').count(), 0)
+  await button('Save profile').click()
+  await show('Profile saved')
+  await page.reload()
+  await show('Base URL')
+  assert.equal(await label('Model').inputValue(), 'updated')
+  await label('Base URL').fill('http://localhost:9999/v1')
+  assert(await button('Test connection').isDisabled())
+  offline = true
+  await button('Refresh workspace').click()
+  await show('Control plane offline')
+  assert(!writes.includes('/runtime/runs/start'))
+  assert.deepEqual(unexpected, [])
+  console.log(
+    'PASS routes, mobile and tablet layout, keyboard, scoped approvals, revocation, reload, receipts, scheduler, model budgets, stale and offline states',
+  )
+} finally {
+  await browser?.close()
+  await server.close()
+}

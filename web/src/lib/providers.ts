@@ -1,7 +1,7 @@
 export interface ProviderProfile {
   base_url?: string
   model?: string
-  api_key: string
+  api_key: string | null
   auth_mode?: string
 }
 
@@ -32,8 +32,8 @@ export class ProviderClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init.headers } })
-    if (!response.ok) throw new Error(`Provider API returned ${response.status}: ${(await response.text()).slice(0, 300)}`)
+    const response = await fetch(`${this.baseUrl}${path}`, { signal: AbortSignal.timeout(15000), cache:'no-store', redirect:'error', ...init, headers: { 'Content-Type': 'application/json', ...init.headers } })
+    if (!response.ok) throw new Error(`Provider API returned HTTP ${response.status}. Check the endpoint and profile.`)
     return response.json() as Promise<T>
   }
 }
