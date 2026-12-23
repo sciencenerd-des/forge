@@ -47,9 +47,16 @@ These are design patterns, not upstream code imports or feature-parity claims.
 5. **Weeks 6–7: connectors and channels.** GitHub and local files first, then
    explicitly scoped read-only email/calendar, MCP and browser handoff. No blanket
    credentials or plugin installation. Remote access is off by default.
-6. **Week 8: desktop beta.** Seven-day synthetic repo trial; no duplicate scheduled
-   jobs after restart, unauthorized writes or claims without independent evidence.
-   Measure cancellation, resource usage, latency, offline recovery and approvals.
+6. **Week 8: Rust desktop beta (macOS first).** Package the verified local runtime
+   and operator console with a Rust desktop host. Run a seven-day synthetic repo
+   trial: no duplicate scheduled jobs after restart, unauthorized writes or claims
+   without independent evidence. Measure cancellation, resource usage, latency,
+   offline recovery and approvals.
+7. **Weeks 9–10: Rust mobile companion (iOS and Android).** Pair explicitly with
+   the desktop runtime, view task/event/receipt state, submit narrowly scoped tasks
+   and confirm or revoke exact approvals. Never expose the local model endpoint or
+   automatically make the desktop remotely reachable. Ship simulator/device-debug
+   builds first; distribution and signing are a separate release gate.
 
 ## Implemented first coding-tool contract slice
 
@@ -425,3 +432,65 @@ Docker test builds the existing local image and proves the fixed
 trusted synthetic candidate remains tied to the old commit after HEAD
 moves, with the host checkout unchanged and the fresh container removed.
 It is not an actual autonomous coding/model test or a Mac validation.
+
+
+## Rust desktop and mobile application track (planned)
+
+**Decision:** build the application host and shared client core in Rust, retaining
+Forge's proven Python/FastAPI execution engine behind a versioned local API until
+a replacement can pass the same integration tests. Avoid rewriting agent logic
+as part of packaging. [Tauri 2](https://v2.tauri.app/blog/tauri-20/) supports
+macOS, Windows, Linux, iOS and Android with a Rust host and a system WebView, so
+reuse the current React/TypeScript console initially rather than maintain two UIs.
+The frontend remains web UI code; this is a Rust-powered app, not a claim that
+every UI component is Rust. If a fully Rust-written UI is required, prototype
+[Dioxus](https://dioxuslabs.com/learn/0.7/guides/platforms/mobile/) against the
+same Rust client core and compare accessibility, reliability, and packaging
+before migrating. Swift/Kotlin platform glue is permitted for OS APIs where needed.
+
+### Desktop app (macOS first, Windows/Linux follow)
+
+- Proposed Cargo workspace: `crates/forge-client` for typed/versioned API models,
+  event cursors, idempotency and process-independent session state;
+  `apps/forge-desktop/src-tauri` for Rust shell, lifecycle, secure credentials and
+  scoped IPC. Assess the existing experimental Rust operator CLI before factoring
+  reusable code; do not duplicate the control-plane contract.
+- Bundle the current UI and provide explicit start/stop/status for the local Forge
+  service, one authenticated instance, model provider health, loaded context and
+  task approval/receipt views. The desktop app must not install dependencies,
+  start Docker/model services or run a shell without the operator's explicit action.
+- Use loopback-only IPC/API, OS credential storage, scoped Tauri capabilities
+  ([security docs](https://v2.tauri.app/security/capabilities/)), restricted navigation,
+  no privileged WebView functions for remote content, no blanket filesystem or
+  shell permission. Never pass raw model keys to JavaScript or include them in logs.
+- Acceptance: actual macOS launch/quit/restart, persistent task and cancellation
+  recovery, replay-safe approval, keyboard/screen-reader access, local inference
+  and Docker smoke, signed build integrity and reproducible release instructions.
+  Verify Windows/Linux separately; platform support is a target, not a current claim.
+
+### Mobile companion (iOS and Android)
+
+- Reuse Rust client/contract code and the shared UI with a mobile-appropriate
+  task inbox, goal submission, live receipts/events, preview diffs, approval,
+  cancellation, status and private notifications. Mobile acts as a companion;
+  execution and model inference remain on the user's authorized desktop/worker.
+- Desktop remains loopback-only by default. Introduce explicit opt-in pairing
+  with per-device identity, short-lived single-use codes, authenticated encrypted
+  transport, narrowly scoped revocable device credentials and exact action previews.
+  Do not forward a control-plane admin bearer or expose Unsloth directly over LAN
+  or internet. No unauthenticated tunnel, unsolicited cloud relay or background
+  action; offline UI clearly marks stale state. Desktop asleep means work is
+  deferred, rather than simulated on the phone or sent to a cloud model.
+- Acceptance: simulator and physical test-device pairing, reconnect/event cursor
+  recovery, malformed and stale approvals denied, duplicate message idempotency,
+  revoke a lost device, no sensitive data in notification preview, and desktop
+  unavailable state correctly reported. Accessibility, narrow-screen layout and
+  mobile battery behavior are separately tested.
+- Build local debug and simulator targets first. Public Apple/Google store
+  distribution, signing/notarization, paid developer enrollment and optional
+  relay hosting require explicit later approval; no fees or accounts activated.
+
+These are planned milestones. Neither native app is implemented or released yet.
+The immediate gate remains the approval-controlled PGE integration and local
+end-to-end qualification above. Desktop/mobile clients must consume that same
+verified runtime, not create a second execution path that bypasses controls.
