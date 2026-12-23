@@ -16,6 +16,7 @@ from forge_pge.engine.runtime import project_workspace
 from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry, host_execution_allowed
 from forge_pge.forge_runtime.sandbox import ContainerSandbox, get_workspace
 from forge_pge.forge_runtime.tool_catalog import tool_prompt, validate_tool_call
+from forge_pge.forge_runtime.context_compactor import compact_messages
 
 _SAFE_GIT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}^~:+-]*$")
 
@@ -450,6 +451,37 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
     for iteration in range(max_iterations):
         print(f"--- Executor Turn {iteration + 1} ---")
         try:
+            # Project, rather than mutate, the earlier complete tool exchanges.
+            # The estimator is approximate; it does not resize the local model's
+            # context window or weaken acceptance/verification evidence.
+            try:
+                projected_messages, projection = compact_messages(messages)
+            except Exception as projection_error:
+                print(f"Context projection unavailable ({type(projection_error).__name__}); preserving history")
+                projected_messages, projection = messages, None
+            if projection and (projection["compacted"] or projection["still_over_threshold"]):
+                print(f"Executor context estimate: {projection['tokens_before']} -> {projection['tokens_after']} "
+                      f"(chars/4; folded={projection.get('folded_messages', 0)}; "
+                      f"above trigger={projection['still_over_threshold']})")
+                db_projection = None
+                try:
+                    db_projection = SessionLocal()
+                    MemoryService(db_projection).record_event(
+                        project_id=project_id, task_id=active_task.id,
+                        event_type="executor_context_projection", actor="executor",
+                        content="Estimated context projection (not verification evidence)",
+                        metadata={**projection, "iteration": iteration + 1},
+                    )
+                except Exception as projection_error:
+                    # Optional observability may fail; never log raw messages or
+                    # claim that the durable event was written on failure.
+                    print(f"Context projection event unavailable ({type(projection_error).__name__})")
+                finally:
+                    if db_projection is not None:
+                        try:
+                            db_projection.close()
+                        except Exception:
+                            pass
             # Fully local: the 12B executes; the e2b steward coaches it via
             # the steering directives (loop/regression/error detection).
             response_raw = None
@@ -465,7 +497,7 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
             analysis = ""
             if _hard:
                 try:
-                    analysis = executor_llm.reason(messages + [{"role": "user", "content":
+                    analysis = executor_llm.reason(projected_messages + [{"role": "user", "content":
                         "Before acting: in at most 6 short lines, state (1) what the "
                         "failing acceptance/unit test actually requires, (2) what the "
                         "last tool outputs proved, (3) the MINIMAL next action and "
@@ -474,7 +506,7 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         print(f"🧠 Executor analysis: {analysis[:140]}")
                 except Exception:
                     analysis = ""
-            act_messages = list(messages)
+            act_messages = list(projected_messages)
             if analysis:
                 act_messages.append({"role": "user", "content":
                     f"YOUR ANALYSIS (follow it):\n{analysis}\n\nNow emit ONLY the "

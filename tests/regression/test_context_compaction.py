@@ -163,3 +163,89 @@ def test_local_fallback_compacts_oversized_bulk(monkeypatch):
     assert kept[-1]["note"].startswith("lesson 49")
     # Protected keys never touched.
     assert out["PROJECT"] == {"goal": "build the thing"}
+
+
+def test_odd_keep_rounds_up_and_raw_history_is_unchanged():
+    from copy import deepcopy
+    msgs = _msgs(6, 'failed x.py\n' * 150)
+    original = deepcopy(msgs)
+    out, report = compact_messages(msgs, threshold_tokens=100, keep_recent=3)
+    assert report['compacted']
+    assert report['folded_messages'] % 2 == 0
+    assert out[-4:] == original[-4:]
+    assert msgs == original
+    assert report['estimator'] == 'approx_chars_per_token_4'
+
+
+def test_unrecognized_user_and_system_instruction_stops_projection():
+    msgs = _msgs(7, 'error in solver.py\n' * 150)
+    msgs.insert(5, {'role': 'system', 'content': 'Do not modify tests.'})
+    msgs.insert(6, {'role': 'user', 'content': 'A new real user instruction.'})
+    out, report = compact_messages(msgs, threshold_tokens=100, keep_recent=2)
+    assert report['compacted']
+    assert report['folded_messages'] == 4
+    assert out[2:] == msgs[5:]
+
+
+def test_large_single_line_has_bounded_summary_and_over_trigger_report():
+    msgs = _msgs(8, 'error: ' + 'x' * 30_000 + 'END_OF_FAILURE')
+    out, report = compact_messages(msgs, threshold_tokens=50, keep_recent=2)
+    assert report['compacted'] and report['still_over_threshold']
+    assert report['tokens_after'] < report['tokens_before']
+    assert len(out[1]['content']) <= 6000
+    assert out[0] == msgs[0] and out[-2:] == msgs[-2:]
+
+
+def test_invalid_config_does_not_crash_and_no_safe_cut_preserves_history(monkeypatch):
+    monkeypatch.setenv('PGE_CONTEXT_COMPACT_THRESHOLD', 'not-a-number')
+    monkeypatch.setenv('PGE_CONTEXT_COMPACT_KEEP', '-2')
+    messages = [{'role': 'system', 'content': 'protected ' * 20_000},
+                {'role': 'user', 'content': 'new instruction'}]
+    out, report = compact_messages(messages)
+    assert out is messages and report['still_over_threshold']
+    assert report['threshold'] == 12_000
+    assert not report['compacted']
+
+
+def test_old_file_content_and_raw_model_reasoning_do_not_enter_projection():
+    msgs = _msgs(3, 'error in later.py\n' * 120)
+    msgs[1] = {'role': 'assistant', 'content': '{"name":"read_file","arguments":{"path":"old.py"},"reason":"RAW_MODEL_REASON"}'}
+    msgs[2] = {'role': 'user', 'content': 'Tool execution result:\n' + json.dumps({'ok': True, 'data': {'path': 'old.py', 'content': 'OLD_PRIVATE_PAYLOAD' * 200}})}
+    out, report = compact_messages(msgs, threshold_tokens=500, keep_recent=4)
+    assert report['compacted'] and report['folded_messages'] == 2
+    assert 'old.py' in out[1]['content']
+    assert 'RAW_MODEL_REASON' not in out[1]['content']
+    assert 'OLD_PRIVATE_PAYLOAD' not in out[1]['content']
+
+
+def test_truncated_structured_result_omits_payload_even_with_no_action_name():
+    msgs = _msgs(3, 'error in later.py\n' * 120)
+    msgs[1] = {'role': 'assistant', 'content': 'malformed tool action'}
+    msgs[2] = {'role': 'user', 'content': 'Tool execution result:\n{"data":{"content":"SYNTHETIC_PAYLOAD' * 10}
+    out, report = compact_messages(msgs, threshold_tokens=100, keep_recent=4)
+    assert report['compacted'] and report['folded_messages'] == 2
+    assert 'Incomplete structured result omitted' in out[1]['content']
+    assert 'SYNTHETIC_PAYLOAD' not in out[1]['content']
+
+
+def test_repeated_projection_is_deterministic_and_does_not_recompact_summary():
+    from copy import deepcopy
+    msgs = _msgs(7, 'error in runner.py\n' * 150)
+    raw = deepcopy(msgs)
+    one, report_one = compact_messages(msgs, threshold_tokens=50, keep_recent=2)
+    two, report_two = compact_messages(msgs, threshold_tokens=50, keep_recent=2)
+    assert one == two and report_one == report_two and msgs == raw
+    assert one[1]['role'] == 'assistant'
+    again, report = compact_messages(one, threshold_tokens=50, keep_recent=2)
+    assert again == one and not report['compacted']
+
+
+def test_tight_budget_prioritizes_older_failure_over_newer_success():
+    msgs = _msgs(4, 'successful noise ' * 500)
+    msgs[2]['content'] = 'Tool execution result:\n' + json.dumps({
+        'status': 'error', 'exit_code': 9, 'data': {'path': 'broken.py'}, 'error': 'failure',
+    })
+    out, report = compact_messages(msgs, threshold_tokens=50, keep_recent=2)
+    assert report['compacted']
+    assert 'broken.py' in out[1]['content'] and '"exit_code": 9' in out[1]['content']
+    assert out[1]['role'] == 'assistant'
