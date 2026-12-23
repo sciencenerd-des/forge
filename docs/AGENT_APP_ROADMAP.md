@@ -61,16 +61,18 @@ Parameter validation happens before alignment checks or sandbox setup, including
 strict boolean handling, bounded timeouts and ordered exact-edit inputs. The
 provider envelope is unchanged (`strict: false` with a tool-name enum); the
 runtime validates tool-specific parameters. Existing local JSON compatibility
-aliases remain supported. The network/dependency, scratch notebook and memory helpers are listed
+aliases remain supported. The network/dependency, standalone bash alias, scratch notebook and memory helpers are listed
 separately as legacy dispatch operations, not promoted into the constrained
 model menu. This inventory is **not a permission grant**; runtime access policy
-is still enforced by existing handlers and the selected workspace.
+is still enforced by existing handlers and the selected workspace. A permitted
+shell command remains arbitrary code inside its sandbox; this change does not
+make container networking offline or make explicitly opted-in host execution safe.
 
 Exact-edit guards now refuse incomplete or lossy reads rather than replacing a
-large file with a truncated prefix. Batch edits remain all-or-none on validation
+large file with a truncated prefix. Lossy/binary reads also block the overwrite precondition. Batch edits remain all-or-none on validation
 failure. The write guard inspects the actual selected workspace instead of its
 potentially stale host mirror. Legacy grep/glob inspect the selected workspace
-and reject obvious escape paths. Model-driven shell commands and shell-shaped
+and reject absolute/parent paths; searches resolve explicit paths in the selected workspace. Model-driven shell commands and shell-shaped
 `run_command` now require the same explicit host opt-in as argv execution. No third-party dynamic plugins, session tree,
 automatic compaction persistence, new network permissions, or live model
 compatibility claims are included in this first change. The next typed plugin

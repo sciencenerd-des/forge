@@ -597,8 +597,10 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                                         allow_write=False, allow_shell=False, allow_network=False),
                             ToolRequest("read_file", {"path": _wp}),
                         )
-                        if not precondition_read.ok or precondition_read.truncated:
-                            _precond_block = "PRECONDITION_FAIL: existing file could not be read completely; use a bounded patch in the sandbox."
+                        if (not precondition_read.ok or precondition_read.truncated
+                                or "\ufffd" in precondition_read.data.get("content", "")
+                                or "\x00" in precondition_read.data.get("content", "")):
+                            _precond_block = "PRECONDITION_FAIL: existing file could not be read completely and losslessly; use a bounded patch in the sandbox."
                         else:
                             _old_lines = precondition_read.data.get("content", "").splitlines()
                             _new_lines = args["content"].splitlines()
@@ -642,7 +644,8 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         if not _rd.ok:
                             tool_result = json.dumps({"status": "error",
                                 "message": f"edit_file: cannot read {_path}: {_rd.error}"})
-                        elif _rd.truncated or "\ufffd" in _rd.data.get("content", ""):
+                        elif (_rd.truncated or "\ufffd" in _rd.data.get("content", "")
+                              or "\x00" in _rd.data.get("content", "")):
                             tool_result = json.dumps({"status": "error", "message":
                                 "edit_file refused an incomplete or lossy read. NO changes applied; "
                                 "use a bounded exact patch in the sandbox instead."})
@@ -689,7 +692,8 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         if not _rd.ok:
                             tool_result = json.dumps({"status": "error",
                                 "message": f"multi_edit: cannot read {_path}: {_rd.error}"})
-                        elif _rd.truncated or "\ufffd" in _rd.data.get("content", ""):
+                        elif (_rd.truncated or "\ufffd" in _rd.data.get("content", "")
+                              or "\x00" in _rd.data.get("content", "")):
                             tool_result = json.dumps({"status": "error", "message":
                                 "multi_edit refused an incomplete or lossy read. NO changes applied; "
                                 "use a bounded exact patch in the sandbox instead."})

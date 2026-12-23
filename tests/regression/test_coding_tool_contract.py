@@ -27,7 +27,7 @@ def test_cli_manifest_equals_constrained_model_menu_and_prompt():
     names = EXECUTOR_SCHEMA['json_schema']['schema']['properties']['name']['enum']
     assert names == model_tool_names() == [tool['name'] for tool in output['tools'] if tool['advertised']]
     assert {'edit_file', 'multi_edit', 'git_diff', 'list_files', 'search_text'} <= set(names)
-    assert not {'install_deps', 'browser_fetch', 'fetch_doc', 'recall_memory', 'notebook_cell'} & set(names)
+    assert not {'install_deps', 'browser_fetch', 'fetch_doc', 'recall_memory', 'notebook_cell', 'bash'} & set(names)
     assert all(tool['signature'] in tool_prompt() for tool in output['tools'] if tool['advertised'])
     assert EXECUTOR_SCHEMA['json_schema']['strict'] is False
     assert 'record_test_run' not in names and 'record_file_change' not in names
@@ -225,3 +225,36 @@ def test_read_only_inspection_still_works_without_host_opt_in(run_executor, tmp_
     (tmp_path / 'data.txt').write_text('synthetic')
     _, feedback, _, _ = run_executor('read_file', {'path': 'data.txt'})
     assert 'synthetic' in feedback and '"ok": true' in feedback
+
+
+def test_lossy_existing_write_precondition_refuses_overwrite(run_executor, tmp_path):
+    f = tmp_path / 'binary.txt'
+    before = b'old\n\xff'
+    f.write_bytes(before)
+    _, feedback, service, _workspace = run_executor('write_file', {'path': f.name, 'content': 'different'})
+    assert 'losslessly' in feedback
+    assert f.read_bytes() == before
+    service.record_file_change.assert_not_called()
+
+
+def test_container_search_checks_resolved_path_before_rg(tmp_path):
+    from forge_pge.forge_runtime.sandbox import CommandResult, ContainerSandbox
+    from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry
+    workspace = object.__new__(ContainerSandbox)
+    workspace.run = Mock(return_value=CommandResult(0, '/etc/passwd\n', ''))
+    result = default_registry().execute(ToolContext(workspace=tmp_path, sandbox=workspace),
+                                        ToolRequest('search_text', {'query': 'name', 'path': 'link'}))
+    assert not result.ok and 'workspace' in result.error
+    assert workspace.run.call_args.args[0] == ['realpath', '--', 'link']
+    workspace.run.assert_called_once()
+
+
+def test_container_search_runs_rg_only_after_contained_resolution(tmp_path):
+    from forge_pge.forge_runtime.sandbox import CommandResult, ContainerSandbox
+    from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry
+    workspace = object.__new__(ContainerSandbox)
+    workspace.run = Mock(side_effect=[CommandResult(0, '/workspace/src\n', ''), CommandResult(0, 'synthetic', '')])
+    result = default_registry().execute(ToolContext(workspace=tmp_path, sandbox=workspace),
+                                        ToolRequest('search_text', {'query': 'name', 'path': 'src'}))
+    assert result.ok and result.data['matches'] == 'synthetic'
+    assert workspace.run.call_args.args[0][-2:] == ['name', '/workspace/src']
