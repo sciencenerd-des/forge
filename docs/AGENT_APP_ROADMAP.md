@@ -299,7 +299,8 @@ forge local-provider-check --model-id EXACT_ADVERTISED_ID --probe-roles --reason
 
 The default command sends only the GET advertisement request, no
 inference, and reports whether the selected entry explicitly says it is
-loaded (unknown if the endpoint omitted the flag). `--probe-roles` explicitly sends up to seven small **synthetic**
+loaded (unknown if the endpoint omitted the flag). Its result explicitly
+labels the check `advertisement_only` and never claims inference verified. `--probe-roles` explicitly sends up to seven small **synthetic**
 diagnostic prompts through Forge's real general, planner, executor,
 evaluator, auditor, steward and escalation adapters. Four structured
 probes use the actual shipped plan, executor, evaluator and contract
@@ -334,7 +335,11 @@ silent truncation. Forge rejects tool/function calls, truncated output,
 and non-normal finish status; it never dispatches diagnostic tool calls.
 The diagnostic does not prove token budgets for real PGE context; that
 requires the existing exact Unsloth token-counter path to be integrated
-with the approved coding runtime. Inherited role-specific models, endpoints, dialects, API
+with the approved coding runtime. For the exact known Muse Glimmer 1.5 GGUF ID (including its quant aliases),
+Forge applies [Meta’s recommended sampling](https://dev.meta.ai/docs/muse-glimmer/settings)
+(temperature 1.0/top_p 0.95, checkpoint-managed top_k), defaults diagnostic reasoning to
+low, and rejects the unsupported `none` value. Other model IDs retain
+their server sampling defaults. Inherited role-specific models, endpoints, dialects, API
 keys and retry configuration are ignored. Optional embedding generation,
 reranker, Headroom, automatic documentation research, external web search
 helper and Ollama cache pruning are disabled within the binding. The

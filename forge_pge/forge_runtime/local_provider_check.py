@@ -66,7 +66,9 @@ def check(provider: LocalProvider, *, probe_roles: bool = False, output_tokens: 
     """
     result: dict[str, Any] = {"endpoint": BASE_URL, "model_id": provider.model_id,
                               "model_advertised": False, "model_loaded": None,
-                              "probe_roles": probe_roles, "probe_output_tokens": output_tokens if probe_roles else None, "roles": {}}
+                              "probe_roles": probe_roles, "check_kind": "role_probes" if probe_roles else "advertisement_only",
+                              "inference_verified": False,
+                              "probe_output_tokens": output_tokens if probe_roles else None, "roles": {}}
     try:
         if type(output_tokens) is not int or not 32 <= output_tokens <= 1024:
             raise LocalProviderError("Diagnostic output limit must be 32–1024 tokens per role")
@@ -84,9 +86,12 @@ def check(provider: LocalProvider, *, probe_roles: bool = False, output_tokens: 
     except Exception:
         result.update(status="blocked", reason="Local diagnostic adapter failed; no fallback")
         return result
-    result["status"] = (
-        "passed" if not probe_roles or all(value == "passed" for value in result["roles"].values()) else "blocked"
-    )
+    result["inference_verified"] = bool(probe_roles and result["roles"] and
+                                        all(value == "passed" for value in result["roles"].values()))
+    result["status"] = "passed" if not probe_roles or result["inference_verified"] else "blocked"
+    if not probe_roles:
+        result["message"] = ("Advertisement checked; generation was not tested" if result["model_loaded"] is True
+                             else "Advertisement checked, but model residency is not proven; no generation tested")
     return result
 
 

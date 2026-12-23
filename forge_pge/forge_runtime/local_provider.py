@@ -16,6 +16,7 @@ HOST = "127.0.0.1"
 PORT = 8888
 BASE_URL = f"http://{HOST}:{PORT}/v1"
 MAX_BYTES = 2 * 1024 * 1024
+MUSE_MODEL_ID = "unsloth/Muse-Glimmer-1.5-30B-GGUF"
 
 
 class LocalProviderError(RuntimeError):
@@ -40,10 +41,19 @@ class LocalProvider:
             or any(not 33 <= ord(c) <= 126 for c in self.bearer)
         ):
             raise LocalProviderError("Invalid local credential")
+        if (self.bearer and self.bearer in self.model_id) or self.model_id.casefold().startswith("sk-unsloth-"):
+            raise LocalProviderError("Model ID must not contain a local credential")
         if not 1 <= self.timeout <= 300:
             raise LocalProviderError("Local provider timeout must be between 1 and 300 seconds")
         if self.reasoning_effort not in {None, "none", "low", "medium", "high", "xhigh"}:
             raise LocalProviderError("Invalid explicit reasoning effort")
+        if self.is_muse and self.reasoning_effort == "none":
+            raise LocalProviderError("Muse Glimmer 1.5 requires low, medium, high or xhigh reasoning")
+
+    @property
+    def is_muse(self) -> bool:
+        # Exact known model family including its advertised quant aliases.
+        return self.model_id == MUSE_MODEL_ID or self.model_id.startswith(MUSE_MODEL_ID + ":")
 
     def _request(self, method: str, path: str, body: dict | None = None) -> dict:
         # HTTPConnection uses the literal IPv4 loopback address; no DNS name,
@@ -99,12 +109,19 @@ class LocalProvider:
             raise LocalProviderError("Local output token limit must be between 1 and 8192")
         body: dict[str, Any] = {
             "model": self.model_id, "messages": messages, "stream": False,
-            "temperature": 0.1, "max_tokens": max_tokens,
+            "max_tokens": max_tokens,
             "enable_tools": False, "context_overflow": "error",
         }
         if schema is not None:
             body["response_format"] = schema
-        if self.reasoning_effort is not None:
+        if self.is_muse:
+            # Official Muse Glimmer 1.5 recommended sampling, consistent
+            # with the previously verified Repo Watch local path. Leave top_k
+            # to the server checkpoint default rather than invent a setting.
+            body.update(temperature=1.0, top_p=0.95,
+                        reasoning_effort=self.reasoning_effort or "low")
+        elif self.reasoning_effort is not None:
+            # Other models keep their own sampling defaults.
             body["reasoning_effort"] = self.reasoning_effort
         # Studio may list downloaded but unloaded models. Recheck residency
         # before every prompt; a missing flag never authorizes a load.

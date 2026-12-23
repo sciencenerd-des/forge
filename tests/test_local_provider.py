@@ -10,6 +10,7 @@ import pytest
 
 from forge_pge.forge_runtime.local_provider import (
     BASE_URL,
+    MUSE_MODEL_ID,
     LocalProvider,
     LocalProviderError,
     active_local_provider,
@@ -24,7 +25,7 @@ CLOUD_KEY = "synthetic-cloud-key"
 
 @pytest.fixture
 def server(tmp_path):
-    state = {"calls": [], "trap": [], "mode": "ok"}
+    state = {"calls": [], "trap": [], "mode": "ok", "model": MODEL}
 
     class Trap(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -59,12 +60,12 @@ def server(tmp_path):
             if state["mode"] == "redirect_models":
                 self._redirect()
                 return
-            item = {"id": "wrong/model" if state["mode"] == "unknown" else MODEL}
+            item = {"id": "wrong/model" if state["mode"] == "unknown" else state["model"]}
             if state["mode"] != "missing_loaded":
                 item["loaded"] = state["mode"] != "unloaded"
             if state["mode"] == "embedding":
                 item["type"] = "embedding"
-            self._json({"data": [item]})
+            self._json({"data": [item, item] if state["mode"] == "duplicate" else [item]})
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -84,10 +85,12 @@ def server(tmp_path):
                 "audit_contract": {"checklist": [], "tests": []},
             }
             content = json.dumps(replies[name]) if name in replies else "FORGE_LOCAL_OK"
+            if state["mode"] == "malicious_text":
+                content = LOCAL_KEY
             message = {"content": content}
             if state["mode"] == "tool_response":
                 message["tool_calls"] = [{"id": "fixture", "type": "function"}]
-            self._json({"model": "wrong/model" if state["mode"] == "mismatch" else MODEL,
+            self._json({"model": "wrong/model" if state["mode"] == "mismatch" else state["model"],
                         "choices": [{"message": message, "finish_reason": "length" if state["mode"] == "truncated" else "stop"}]})
             if state["mode"] == "unload_after_first":
                 state["mode"] = "unloaded"
@@ -141,12 +144,13 @@ def test_actual_cli_all_roles_use_exact_local_model_and_key(server, tmp_path):
     gets = [c for c in server["calls"] if c[0] == "GET"]
     posts = [c for c in server["calls"] if c[0] == "POST"]
     assert gets == [("GET", "/v1/models", None, "Bearer " + LOCAL_KEY)] * 9
-    assert report["model_loaded"] is True
+    assert report["model_loaded"] is True and report["inference_verified"] is True
     assert all(method == "POST" and path == "/v1/chat/completions" and auth == "Bearer " + LOCAL_KEY
                and body["model"] == MODEL and body["reasoning_effort"] == "low"
                and body["stream"] is False and body["enable_tools"] is False
                and body["context_overflow"] == "error" and body["max_tokens"] == 128
                for method, path, body, auth in posts)
+    assert all("temperature" not in p[2] and "top_p" not in p[2] for p in posts)
     assert [p[2].get("response_format", {}).get("json_schema", {}).get("name") for p in posts] == [
         None, "planner_output", "executor_action", "evaluator_output", "audit_contract", None, None]
 
@@ -155,6 +159,7 @@ def test_actual_cli_all_roles_use_exact_local_model_and_key(server, tmp_path):
     ("unknown", 1), ("redirect_models", 1), ("redirect_chat", 4),
     ("mismatch", 4), ("error", 4), ("unloaded", 1), ("missing_loaded", 1),
     ("unload_after_first", 5), ("embedding", 1), ("tool_response", 4), ("truncated", 4),
+    ("duplicate", 1), ("malicious_text", 4),
 ])
 def test_fails_closed_without_retries_or_redirects(server, monkeypatch, mode, expected_count):
     server["mode"] = mode
@@ -238,3 +243,31 @@ def test_invalid_probe_budget_does_not_contact_local_service(server):
     result = check(LocalProvider(MODEL), probe_roles=True, output_tokens=1025)
     assert result["status"] == "blocked"
     assert not server["calls"]
+
+
+@pytest.mark.parametrize("mode,loaded", [("unloaded", False), ("missing_loaded", None)])
+def test_get_only_never_claims_inference_readiness(server, mode, loaded):
+    server["mode"] = mode
+    result = check(LocalProvider(MODEL))
+    assert result["status"] == "passed" and result["model_advertised"]
+    assert result["check_kind"] == "advertisement_only"
+    assert result["model_loaded"] is loaded and not result["inference_verified"]
+    assert len(server["calls"]) == 1 and server["calls"][0][0] == "GET"
+
+
+def test_muse_uses_known_sampling_and_default_low_reasoning(server):
+    server["model"] = MUSE_MODEL_ID
+    provider = LocalProvider(MUSE_MODEL_ID)
+    with bind_local_provider(provider):
+        assert provider.chat([{"role": "user", "content": "synthetic"}], max_tokens=128) == "FORGE_LOCAL_OK"
+    body = server["calls"][-1][2]
+    assert body["temperature"] == 1.0 and body["top_p"] == 0.95
+    assert body["reasoning_effort"] == "low"
+    with pytest.raises(LocalProviderError, match="requires"):
+        LocalProvider(MUSE_MODEL_ID, reasoning_effort="none")
+
+def test_key_accidentally_used_as_model_id_is_rejected_without_echo():
+    for model, key in [(LOCAL_KEY, LOCAL_KEY), ("sk-unsloth-synthetic", None)]:
+        with pytest.raises(LocalProviderError) as error:
+            LocalProvider(model, bearer=key)
+        assert model not in str(error.value)
