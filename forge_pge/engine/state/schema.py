@@ -39,6 +39,7 @@ class Goal(BaseModel):
 class AgentState(TypedDict):
     """The global state that flows through the LangGraph."""
     project_id: Optional[str]
+    bound_goal_id: Optional[str]
     goal: Goal
     task_queue: List[Task]
     active_task: Optional[Task]
@@ -62,4 +63,5 @@ class AgentState(TypedDict):
     # Metadata for persistence
     turn_count: int
     current_run_id: str
+    run_batch: Optional[int]
     timestamp: datetime

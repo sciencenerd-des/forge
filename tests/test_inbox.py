@@ -1,3 +1,4 @@
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -325,3 +326,78 @@ def test_missing_image_cannot_make_an_unbound_approval(setup_inbox, monkeypatch)
     response = client.post(url, headers=HEADERS, json={"id": str(uuid4()), "action": inbox.TEST_ACTION})
     assert response.status_code == 409
     assert client.get(url, headers=HEADERS).json() == []
+
+
+@pytest.mark.skipif(os.getenv("FORGE_REAL_DOCKER_TESTS") != "1",
+                    reason="requires the explicitly provisioned local Forge sandbox")
+@pytest.mark.parametrize(("source", "exit_code", "status"), [
+    ("""def test_isolation():
+    import os
+    from pathlib import Path
+    assert os.getuid() == 10001
+    assert not Path("/var/run/docker.sock").exists()
+    assert Path("/proc/net/route").read_text().count("\n") == 1
+    Path("/workspace/ephemeral.txt").write_text("sandbox-only")
+    assert not os.access("/etc", os.W_OK)
+""", 0, "passed"),
+    ("def test_fixture(): assert 1 == 2\n", 1, "failed"),
+    ("# no tests in this committed fixture\n", 5, "blocked"),
+])
+def test_real_docker_inbox(setup_inbox, monkeypatch, source, exit_code, status):
+    """Real Docker transport + actual API, trusted synthetic Git repositories only."""
+    from forge_pge.control_plane import pinned_sandbox
+    client, _, repo = setup_inbox
+    base = pinned_sandbox.docker_base()
+    assert base is not None, "Explicit Docker job must not silently skip"
+    image = pinned_sandbox.local_image()
+    (repo / "tests").mkdir()
+    test = repo / "tests" / "test_fixture.py"
+    test.write_text(source)
+
+    def commit():
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-m", "trusted synthetic fixture"], cwd=repo, check=True, capture_output=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    approved_commit = commit()
+    session_id = str(uuid4())
+    assert client.post("/inbox/sessions", headers=HEADERS, json={
+        "id": session_id, "project_id": "fixture", "title": "Real Docker test"
+    }).status_code == 201
+    url = f"/inbox/sessions/{session_id}/tasks"
+    created = client.post(url, headers=HEADERS, json={"id": str(uuid4()), "action": inbox.TEST_ACTION})
+    assert created.status_code == 201, created.text
+    task = created.json()
+    scope = task["sandbox"]
+    assert scope["commit"] == approved_commit and scope["image_id"] == image
+    action = url + "/" + task["id"]
+    payload = {"digest": task["digest"]}
+    assert client.post(action + "/run", headers=HEADERS, json=payload).status_code == 409
+    assert client.post(action + "/decision", headers=HEADERS,
+                       json={**payload, "approved": True}).status_code == 200
+    # Move HEAD after approval. The actual sandbox must run the old archive.
+    test.write_text("def test_new_head(): assert %s\n" % ("False" if status == "passed" else "True"))
+    latest = commit()
+    assert latest != approved_commit
+    transport = pinned_sandbox._bounded_container
+    observed = []
+
+    def trace_actual_transport(args, archive):
+        code, evidence = transport(args, archive)
+        observed.append((code, evidence))
+        return code, evidence
+
+    monkeypatch.setattr(pinned_sandbox, "_bounded_container", trace_actual_transport)
+    result = client.post(action + "/run", headers=HEADERS, json=payload)
+    assert result.status_code == 200, result.text
+    receipt = result.json()["receipt"]
+    assert receipt["status"] == status, receipt
+    assert receipt["commit"] == approved_commit and receipt["sandbox"]["image_id"] == image
+    assert observed == [(exit_code, f"FORGE_PINNED_PYTEST_EXIT={exit_code}\n".encode())]
+    assert client.post(action + "/run", headers=HEADERS, json=payload).json() == result.json()
+    assert len(observed) == 1
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip() == latest
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True) == ""
+    assert not (repo / "ephemeral.txt").exists()
+    print(f"Verified real Docker {status}: commit={approved_commit}, image={image}, exit={exit_code}")

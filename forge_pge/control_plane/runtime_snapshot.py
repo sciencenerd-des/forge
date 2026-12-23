@@ -111,8 +111,10 @@ def _list_runtime_snapshots() -> list[dict[str, Any]]:
             projects = {row.id: row for row in db.query(ForgeProject).all()}
             for project_id, manifest in manifests.items():
                 project = projects.get(project_id)
-                goal = (db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
-                        .order_by(ForgeGoal.created_at.desc()).first())
+                query = db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
+                if manifest.get("goal_id"):
+                    query = query.filter(ForgeGoal.id == manifest["goal_id"])
+                goal = query.order_by(ForgeGoal.created_at.desc()).first()
                 tasks = (db.query(ForgeTask).filter(
                     ForgeTask.project_id == project_id,
                     ForgeTask.goal_id == goal.id if goal else False,
@@ -148,15 +150,21 @@ def _runtime_snapshot(
     tasks = tasks or []
     active = next((task for task in tasks if task.status == "active"), None)
     status = manifest.get("status", "unknown")
-    if status in {"starting", "running", "launching"} and not process_is_alive(manifest.get("pid")):
+    if manifest.get("goal_id"):
+        if status in {"starting", "running", "launching", "recovering"}:
+            if not process_is_alive(manifest.get("pid")):
+                status = "unknown"
+            elif manifest.get("cancel_requested_at"):
+                status = "cancel_requested"
+    elif status in {"starting", "running", "launching"} and not process_is_alive(manifest.get("pid")):
         status = "stopped"
     log_tail = _tail(manifest.get("log"))
     return {
         "id": manifest.get("run_id"),
         "project_id": project_id,
         "project_name": project.name if project else project_id,
-        "goal_id": goal.id if goal else None,
-        "goal_title": goal.title if goal else manifest.get("invocation", {}).get("goal", "No goal"),
+        "goal_id": goal.id if goal else manifest.get("goal_id"),
+        "goal_title": goal.title if goal else ("Bound goal unavailable" if manifest.get("goal_id") else manifest.get("invocation", {}).get("goal", "No goal")),
         "status": status,
         "current_node": _current_node(log_tail),
         "batch": manifest.get("batch", 0),
@@ -170,7 +178,7 @@ def _runtime_snapshot(
         "file_count": file_count,
         "test_count": test_count,
         "log_tail": log_tail,
-        "model": forge_config.provider_for("executor")["model"],
+        "model": None if manifest.get("goal_id") else forge_config.provider_for("executor")["model"],
     }
 
 

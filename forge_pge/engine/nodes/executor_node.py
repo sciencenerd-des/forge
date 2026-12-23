@@ -279,6 +279,8 @@ def executor_node(state: AgentState) -> Dict:
         raise ValueError("executor_node requires 'project_id' in state")
     db_workspace = SessionLocal()
     try:
+        from forge_pge.engine.runtime import assert_bound_task
+        assert_bound_task(db_workspace, state)
         workspace = project_workspace(db_workspace, project_id)
     finally:
         db_workspace.close()
@@ -288,8 +290,10 @@ def executor_node(state: AgentState) -> Dict:
     db = SessionLocal()
     try:
         service = MemoryService(db)
-        context_pack = service.build_context_pack(project_id)
+        context_pack = service.build_context_pack(project_id, goal_id=state["bound_goal_id"]) if state.get("bound_goal_id") else service.build_context_pack(project_id)
     except Exception as e:
+        if state.get("bound_goal_id"):
+            raise
         print(f"Error fetching context pack: {e}")
         context_pack = {
             "PROJECT": {"goal": state["goal"].description if state.get("goal") else ""},
@@ -326,7 +330,7 @@ def executor_node(state: AgentState) -> Dict:
         from forge_pge.engine.nodes.auditor_node import load_audit_tests
         db_t = SessionLocal()
         try:
-            for t in load_audit_tests(db_t, project_id):
+            for t in (load_audit_tests(db_t, project_id, state["bound_goal_id"]) if state.get("bound_goal_id") else load_audit_tests(db_t, project_id)):
                 acceptance += (f"- {t.get('id')}: run `{t.get('command')}` -> must exit "
                                f"{t.get('expect_exit', 0)}")
                 if t.get("expect_substring"):
@@ -335,14 +339,19 @@ def executor_node(state: AgentState) -> Dict:
         finally:
             db_t.close()
     except Exception:
-        pass
+        if state.get("bound_goal_id"):
+            raise
     acceptance = acceptance or "(no acceptance tests issued yet)"
 
     # Compact context from the steward (small local model filters DB state
     # down to what THIS task needs — raw dumps bloated prompts with stale data).
     try:
         from forge_pge.engine.steward import compact_context
-        steward_brief = compact_context(project_id, active_task.title) or "(no briefing)"
+        if state.get("bound_goal_id"):
+            from forge_pge.engine.steward import snapshot_from_pack
+            steward_brief = compact_context(project_id, active_task.title, snapshot=snapshot_from_pack(context_pack)) or "(no briefing)"
+        else:
+            steward_brief = compact_context(project_id, active_task.title) or "(no briefing)"
     except Exception:
         steward_brief = "(steward unavailable)"
 
@@ -605,7 +614,7 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
             db_alignment = SessionLocal()
             try:
                 service_align = MemoryService(db_alignment)
-                alignment = service_align.classify_task_alignment(project_id, action_desc)
+                alignment = service_align.classify_task_alignment(project_id, action_desc, goal_id=state["bound_goal_id"]) if state.get("bound_goal_id") else service_align.classify_task_alignment(project_id, action_desc)
             except Exception as e:
                 print(f"Alignment check failed: {e}")
                 alignment = "distraction"
@@ -924,7 +933,7 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         )
                         result = default_registry().execute(
                             context,
-                            ToolRequest(tool_name, args, call_id=f"{state.get('current_run_id', '')}:{iteration}"),
+                            ToolRequest(tool_name, args, call_id=f"{state.get('current_run_id', '')}:{state.get('run_batch', 0)}:{state.get('turn_count', 0)}:{iteration}"),
                         )
                         tool_result = json.dumps(result.to_dict())
                         record_tool_msg(tool_name, tool_result[:200])

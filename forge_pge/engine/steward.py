@@ -43,17 +43,30 @@ def _chat(prompt: str, max_tokens: int = 400, timeout: int = 90) -> str:
     return (msg.get("content") or "").strip()
 
 
-def _db_snapshot(project_id: str) -> dict:
+def _db_snapshot(project_id: str, goal_id: str | None = None) -> dict:
     """Fresh, minimal DB state — queried live, never cached."""
     from forge_pge.app.database import SessionLocal
     from forge_pge.app.models import ForgeGoal, ForgeTask, ForgeFileChange, ForgeTestRun
     db = SessionLocal()
     try:
-        g = db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id).first()
-        tasks = db.query(ForgeTask).filter(ForgeTask.project_id == project_id).all()
-        fcs = (db.query(ForgeFileChange).filter(ForgeFileChange.project_id == project_id)
+        if goal_id:
+            from forge_pge.engine.runtime import active_goal_query
+            g = active_goal_query(db, project_id, goal_id)
+        else:
+            g = db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id).first()
+        query = db.query(ForgeTask).filter(ForgeTask.project_id == project_id)
+        if goal_id:
+            query = query.filter(ForgeTask.goal_id == goal_id)
+        tasks = query.all()
+        file_query = db.query(ForgeFileChange).filter(ForgeFileChange.project_id == project_id)
+        test_query = db.query(ForgeTestRun).filter(ForgeTestRun.project_id == project_id)
+        if goal_id:
+            ids = [t.id for t in tasks]
+            file_query = file_query.filter(ForgeFileChange.task_id.in_(ids))
+            test_query = test_query.filter(ForgeTestRun.task_id.in_(ids))
+        fcs = (file_query
                .order_by(ForgeFileChange.created_at.desc()).limit(5).all())
-        trs = (db.query(ForgeTestRun).filter(ForgeTestRun.project_id == project_id)
+        trs = (test_query
                .order_by(ForgeTestRun.created_at.desc()).limit(5).all())
         return {
             "goal": {"title": g.title, "status": g.status,
