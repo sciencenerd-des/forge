@@ -13,6 +13,7 @@ from openai import OpenAI
 from forge_pge import forge_config
 from forge_pge.app.database import SessionLocal
 from forge_pge.app.services import MemoryService
+from forge_pge.forge_runtime.tool_catalog import model_tool_names
 
 PLANNER_SCHEMA = {
     "type": "json_schema", "json_schema": {"name": "planner_output", "strict": True,
@@ -29,7 +30,7 @@ EVALUATOR_SCHEMA = {
         "required": ["decision", "task_completed", "reason", "missing_items"]}}}
 EXECUTOR_SCHEMA = {"type": "json_schema", "json_schema": {"name": "executor_action", "strict": False,
     "schema": {"type": "object", "properties": {"type": {"type": "string", "enum": ["tool_call", "heartbeat"]},
-    "name": {"type": "string", "enum": ["write_file", "read_file", "run_command", "notebook_cell"]},
+    "name": {"type": "string", "enum": model_tool_names()},
     "arguments": {"type": "object"}, "progress_summary": {"type": "string"},
     "next_task_description": {"type": "string"}, "blocker": {"type": ["string", "null"]},
     "resume_instruction": {"type": "string"}}, "required": ["type"]}}}

@@ -222,6 +222,12 @@ def search_text(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         raise ValueError("query must contain 1-500 characters")
     if context.sandbox is not None:
         rel = str(arguments.get("path", "."))
+        relative_path = Path(rel)
+        if relative_path.is_absolute() or ".." in relative_path.parts:
+            raise ValueError("search path must stay in the workspace")
+        # Resolve host-mode symlinks before running a read-only search.
+        if type(context.sandbox).__name__ == "HostWorkspace":
+            _workspace_path(context, rel, must_exist=True)
         command = ["rg", "--json", "--max-count", "100", "--", query, rel]
         sandbox_result = context.sandbox.run(command, timeout=context.timeout_seconds)
         stdout, truncated = _bounded_text(sandbox_result.stdout, context.max_output_bytes)
