@@ -1,0 +1,27 @@
+import os
+import runpy
+from pathlib import Path
+
+
+def test_game():
+    assert os.getuid() == 10001
+    assert not Path("/var/run/docker.sock").exists()
+    assert len(Path("/proc/net/route").read_text().splitlines()) == 1
+    assert not any("unsloth" in name.lower() or "token" in name.lower() for name in os.environ)
+    game = runpy.run_path("snake.py")["Game"]()
+    game.food = (11, 10)
+    game.step("Left")
+    assert game.body[0] == (11, 10) and len(game.body) == 4
+    assert game.score == 1 and game.food not in game.body
+    game.food = (0, 0)
+    game.step("Down")
+    assert game.body[0] == (11, 11) and len(game.body) == 4
+    for _ in range(10):
+        game.step()
+    assert game.over
+    game.restart()
+    assert game.score == 0 and not game.over and len(game.body) == 3
+    game.body = [(3, 3), (3, 4), (4, 4), (4, 3), (4, 2)]
+    game.food = (0, 0)
+    game.step()
+    assert game.over

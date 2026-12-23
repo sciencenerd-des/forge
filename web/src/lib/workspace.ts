@@ -3,6 +3,7 @@ import { ControlPlaneClient, type InboxSession, type InboxTask } from './control
 
 export const api = new ControlPlaneClient()
 export const gitAction = 'repo_watch.check_head.v1'
+export const codingAction = 'sandbox.coding_goal.v1'
 export const testAction = 'sandbox.pytest_tests.v1'
 export const date = (stamp: string) =>
   new Date(stamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
@@ -11,7 +12,9 @@ export const taskName = (task: InboxTask) =>
     ? 'Git check'
     : task.action === testAction
       ? 'Pinned pytest'
-      : 'Unsupported action'
+      : task.action === codingAction
+        ? 'Python coding'
+        : 'Unsupported action'
 export function taskState(task: InboxTask) {
   return task.receipt?.status ?? (task.state === 'complete' ? 'Receipt unavailable' : task.state)
 }

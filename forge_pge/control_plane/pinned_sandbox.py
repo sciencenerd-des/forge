@@ -226,7 +226,7 @@ def cleanup_owned_container(scope: dict, task_id: str) -> str:
 
 
 
-def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 128) -> tuple[int, bytes]:
+def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 128, checkpoint=None) -> tuple[int, bytes]:
     """Bound both stdin and untrusted stdout; never buffer test logs."""
     if not 1 <= output_limit <= 4 * 1024 * 1024:
         raise ScopeUnavailable("Unsupported container output limit")
@@ -244,9 +244,11 @@ def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 1
             selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
                 left = end - time.monotonic()
-                if left <= 0 or not (events := selector.select(left)):
+                if checkpoint:
+                    checkpoint()
+                if left <= 0:
                     raise subprocess.TimeoutExpired(args, 42)
-                for key, mask in events:
+                for key, mask in selector.select(min(left, 0.25) if checkpoint else left):
                     if mask & selectors.EVENT_WRITE:
                         try:
                             sent += os.write(key.fd, archive[sent:sent + 65536])
@@ -269,6 +271,13 @@ def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 1
                             result.extend(chunk)
                             if len(result) > output_limit:
                                 raise ScopeUnavailable("Container emitted unexpected output")
+        while checkpoint and process.poll() is None:
+            checkpoint()
+            try:
+                process.wait(timeout=min(0.25, max(0.01, end - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= end:
+                    raise
         return process.wait(timeout=max(0.1, end - time.monotonic())), bytes(result)
     finally:
         if process.poll() is None:

@@ -1,0 +1,81 @@
+import random
+
+
+class Game:
+    def __init__(self):
+        self.restart()
+
+    def restart(self):
+        self.body = [(10, 10), (9, 10), (8, 10)]
+        self.velocity = (1, 0)
+        self.score = 0
+        self.over = False
+        self.place_food()
+
+    def place_food(self):
+        free = [(x, y) for x in range(20) for y in range(20) if (x, y) not in self.body]
+        self.food = random.choice(free) if free else None
+        self.over = not free
+
+    def step(self, direction=None):
+        if self.over:
+            return
+        directions = {"Up": (0, -1), "Down": (0, 1), "Left": (-1, 0), "Right": (1, 0)}
+        dx, dy = self.velocity
+        if directions.get(direction) != (-dx, -dy):
+            self.velocity = directions.get(direction, self.velocity)
+        x, y = self.body[0]
+        dx, dy = self.velocity
+        head = x + dx, y + dy
+        eating = head == self.food
+        if not all(0 <= n < 20 for n in head) or head in (self.body if eating else self.body[:-1]):
+            self.over = True
+            return
+        self.body.insert(0, head)
+        if eating:
+            self.score += 2
+            self.place_food()
+        else:
+            self.body.pop()
+
+
+def main():
+    import tkinter as tk
+
+    window = tk.Tk()
+    window.title("Snake")
+    board = tk.Canvas(window, width=400, height=400, bg="#101c28")
+    board.pack()
+    status = tk.Label(window)
+    status.pack()
+    game = Game()
+    turn = None
+
+    def key(event):
+        nonlocal turn
+        if event.keysym.lower() == "r":
+            game.restart()
+            turn = None
+        elif event.keysym in ("Left", "Right", "Up", "Down"):
+            turn = event.keysym
+
+    def tick():
+        nonlocal turn
+        game.step(turn)
+        turn = None
+        board.delete("all")
+        for cell in game.body + ([game.food] if game.food else []):
+            x, y = (value * 20 for value in cell)
+            color = "#ff9167" if cell == game.food else "#72ecc0"
+            board.create_rectangle(x, y, x + 19, y + 19, fill=color)
+        display = "Game over" if game.over else "Arrow keys"
+        status.config(text=f"Score {game.score}   {display}   R to restart")
+        window.after(150, tick)
+
+    window.bind("<Key>", key)
+    tick()
+    window.mainloop()
+
+
+if __name__ == "__main__":
+    main()

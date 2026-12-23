@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import secrets
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -18,6 +17,7 @@ from sqlalchemy.orm import Session
 from forge_pge.forge_runtime.auth import load_or_create_control_token
 
 from .database import SessionLocal, create_schema
+from .inbox import local_key
 from .inbox import router as inbox_router
 from .models import ApprovalRecord, RunEventRecord, RunRecord
 from .repo_watch_local import LocalRequest, LocalResult, inspect_local
@@ -152,18 +152,7 @@ class RepoWatchRun(BaseModel):
 async def repo_watch_local_model(request: Request, response: Response) -> LocalResult:
     """Send the transient local key in X-Forge-Unsloth, never in the body or URL."""
     response.headers["Cache-Control"] = "no-store"
-    local = r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]{1,5})?"
-    origin = request.headers.get("origin")
-    if (
-        not request.client or request.client.host not in {"127.0.0.1", "::1"}
-        or not re.fullmatch(local, request.headers.get("host", ""))
-        or (origin is not None and not re.fullmatch("https?://" + local, origin))
-        or request.headers.get("sec-fetch-site") not in (None, "same-origin")
-    ):
-        raise HTTPException(403, "Local console required")
-    keys = request.headers.getlist("x-forge-unsloth")
-    if len(keys) != 1 or not re.fullmatch(r"[!-~]{1,512}", keys[0]):
-        raise HTTPException(400, "A local Unsloth key is required")
+    key = local_key(request)
     # FastAPI validation details normally include rejected input. Do not reflect
     # arbitrary values here, even if someone puts their key in the wrong field.
     raw = bytearray()
@@ -175,7 +164,7 @@ async def repo_watch_local_model(request: Request, response: Response) -> LocalR
         body = LocalRequest.model_validate_json(raw)
     except ValueError:
         raise HTTPException(422, "Invalid local model options") from None
-    return await inspect_local(body, keys[0])
+    return await inspect_local(body, key)
 
 
 @app.get("/repo-watch/receipts", dependencies=[Depends(require_control_token)])

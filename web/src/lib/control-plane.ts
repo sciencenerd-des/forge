@@ -54,8 +54,33 @@ export interface InboxSession {
   created_at: string
 }
 
-export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1'
+export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1'
+
+export interface CodingOptions {
+  model: string
+  target: string
+  reasoning: string | null
+}
+
+interface CodingScope extends CodingOptions {
+  goal: string
+  goal_id: string
+  run_id: string
+  endpoint: string
+  candidate_runner_sha256: string
+  prompt_sha256: string
+}
+
+interface CodingReview {
+  patch: string
+  patch_sha256: string
+  candidate_sha256: string
+  container_id: string
+  input_tokens: number[]
+  tools: string[]
+}
 export interface SandboxScope {
+  coding?: CodingScope | null
   commit: string
   archive_sha256: string
   archive_bytes: number
@@ -78,7 +103,7 @@ export interface InboxTask {
   decided_at: string | null
   revoked_at: string | null
   completed_at: string | null
-  receipt: (WatchReceipt & { sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
+  receipt: (WatchReceipt & { review?: CodingReview; sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
   sandbox: SandboxScope | null
   claimed_at: string | null
   recover_after: string | null
@@ -251,8 +276,8 @@ export class ControlPlaneClient {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`)
   }
 
-  createInboxTask(sessionId: string, id: string, action: InboxAction): Promise<InboxTask> {
-    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id, action }) })
+  createInboxTask(sessionId: string, id: string, action: InboxAction, options?: CodingOptions): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id, action, ...options }) })
   }
 
   decideInboxTask(sessionId: string, taskId: string, digest: string, approved: boolean): Promise<InboxTask> {
@@ -272,6 +297,21 @@ export class ControlPlaneClient {
 
   runInboxTask(sessionId: string, taskId: string, digest: string): Promise<InboxTask> {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/run`,
+      { method: 'POST', body: JSON.stringify({ digest }) })
+  }
+
+  async runCoding(session: string, task: string, digest: string, key: string): Promise<InboxTask> {
+    if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      throw new Error('Local console required')
+    }
+    return this.request("/inbox/sessions/" + encodeURIComponent(session) + "/tasks/" + encodeURIComponent(task) + '/code', {
+      method: 'POST', headers: { 'X-Forge-Unsloth': key }, body: JSON.stringify({ digest }),
+      redirect: 'error', mode: 'same-origin', signal: AbortSignal.timeout(350000),
+    })
+  }
+
+  cancelCoding(session: string, task: string, digest: string): Promise<InboxTask> {
+    return this.request("/inbox/sessions/" + encodeURIComponent(session) + "/tasks/" + encodeURIComponent(task) + '/cancel',
       { method: 'POST', body: JSON.stringify({ digest }) })
   }
 

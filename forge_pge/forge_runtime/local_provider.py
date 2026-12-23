@@ -8,7 +8,7 @@ from __future__ import annotations
 import http.client
 import json
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,10 +55,14 @@ class LocalProvider:
         # Exact known model family including its advertised quant aliases.
         return self.model_id == MUSE_MODEL_ID or self.model_id.startswith(MUSE_MODEL_ID + ":")
 
+    def _guard(self, conn: http.client.HTTPConnection):
+        return nullcontext()
+
     def _request(self, method: str, path: str, body: dict | None = None) -> dict:
         # HTTPConnection uses the literal IPv4 loopback address; no DNS name,
         # proxy env, redirect handler, SDK fallback, or caller-supplied URL.
-        if (method, path) not in {("GET", "/v1/models"), ("POST", "/v1/chat/completions")}:
+        if (method, path) not in {("GET", "/v1/models"), ("POST", "/v1/chat/completions"),
+                                  ("POST", "/v1/chat/count_tokens")}:
             raise LocalProviderError("Unexpected local provider route")
         try:
             encoded = json.dumps(body, ensure_ascii=True, allow_nan=False).encode("utf-8") if body is not None else None
@@ -73,18 +77,19 @@ class LocalProvider:
             headers["Authorization"] = "Bearer " + self.bearer
         conn = http.client.HTTPConnection(HOST, PORT, timeout=self.timeout)
         try:
-            conn.request(method, path, body=encoded, headers=headers)
-            with conn.getresponse() as response:
-                if response.status != 200:
-                    # Never log the response body, Location header or bearer.
-                    raise LocalProviderError(f"Local provider returned HTTP {response.status}; no fallback")
-                raw = response.read(MAX_BYTES + 1)
-                if len(raw) > MAX_BYTES:
-                    raise LocalProviderError("Local provider response exceeds byte limit")
-                data = json.loads(raw)
-                if not isinstance(data, dict):
-                    raise LocalProviderError("Invalid local response object")
-                return data
+            with self._guard(conn):
+                conn.request(method, path, body=encoded, headers=headers)
+                with conn.getresponse() as response:
+                    if response.status != 200:
+                        # Never log the response body, Location header or bearer.
+                        raise LocalProviderError(f"Local provider returned HTTP {response.status}; no fallback")
+                    raw = response.read(MAX_BYTES + 1)
+                    if len(raw) > MAX_BYTES:
+                        raise LocalProviderError("Local provider response exceeds byte limit")
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        raise LocalProviderError("Invalid local response object")
+                    return data
         except (OSError, http.client.HTTPException, UnicodeError, ValueError):
             raise LocalProviderError("Local provider request failed or returned invalid JSON; no fallback") from None
         finally:

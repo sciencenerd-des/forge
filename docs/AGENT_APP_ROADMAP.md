@@ -423,16 +423,49 @@ not be treated as verified sandbox output simply because its hash matches.
 
 The existing long-lived PGE sandbox still has a different launch/network/
 sync lifecycle. This primitive deliberately does not import its workspace
-mirror or expose a general user action. Next: connect one durable
-approved PGE run to a newly isolated snapshot workspace and a narrow
-local-model bridge, enforce operator-only artifact egress and total
-budget/cancellation, then present this review artifact through the
-existing Tasks UI. Do not auto-apply the patch. The actual hosted
-Docker test builds the existing local image and proves the fixed
-trusted synthetic candidate remains tied to the old commit after HEAD
-moves, with the host checkout unchanged and the fresh container removed.
-It is not an actual autonomous coding/model test or a Mac validation.
+mirror or expose a general user action. The approved Python loop below uses the archive
+comparator and observed isolation checks. The fixed replacement harness remains
+available for its original trusted caller.
 
+### Milestone: approved single-file Python coding goal
+
+The task inbox supports a bounded Python action for a small registered standalone
+Git checkout. Commit an optional SPEC.md, at least one tests/test_*.py file and
+optionally the Python module to edit. In Goals & tasks choose Python coding,
+enter the module path and exact loaded Unsloth model ID, review the pinned scope,
+approve it, then launch with a transient local key. The key is sent only to the
+installation bearer-protected loopback API and the explicit loopback model
+server. The approved scope includes the goal and run IDs, goal text, project,
+commit, archive, image, runner, model, reasoning, expiry and limits.
+
+The model plans and uses typed list, literal search, read, create, exact edit
+and fixed pytest calls. Only the approved module can change. Each test attempt
+receives the exact candidate archive through stdin in a fresh non-root,
+network-disabled Docker container. The fixed runner checks the candidate digest
+before extraction. There are no host mounts or checkout writes. Tests and
+SPEC.md remain immutable across attempts. A failed test exit can inform one
+more attempt. Tool calls, edits, tests, request tokens and wall time have fixed
+limits. The active model must supply an exact count and context length before
+each generation. The process never loads another model or falls back to a cloud
+provider.
+
+The task stores one receipt atomically. An interrupted claim can be resolved
+after its deadline. Cancellation and interruption record a blocked result when
+the outcome or cleanup is unconfirmed. No interrupted claim is replayed.
+The inline patch records the exact candidate sent to the test container and
+the observed process exit. It does not establish independent goal acceptance.
+There is no apply, push, file export or legacy PGE launch. If a worker disappears
+during creation or cleanup, the container watchdog bounds a running test but
+an orphan container may need operator cleanup.
+
+The Snake exercise in tests/fixtures/snake uses a handwritten first candidate
+from a scripted loopback HTTP model. It deliberately awards two points, observes
+pytest exit 1, repairs the score with a typed exact edit, and expects exit 0.
+The hosted Docker/Chromium test drives the same workflow through the UI and
+checks the persisted receipt after reload. It covers headless movement, food,
+growth, wall and self collision, restart and score. Live Muse generation, GUI
+play and the user's Mac are separate validation. Multi-file changes, richer
+repair diagnostics and independent verification are still planned.
 
 ## Rust desktop and mobile application track (planned)
 
