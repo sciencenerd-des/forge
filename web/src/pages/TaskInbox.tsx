@@ -1,13 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  ArrowRight,
-  Check,
-  ChevronRight,
-  FlaskConical,
-  FolderGit2,
-  GitBranch,
-  ShieldCheck,
-} from 'lucide-react'
+import { ArrowRight, ChevronRight, FlaskConical, FolderGit2, GitBranch, ShieldCheck } from 'lucide-react'
 import type { InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
 import {
   api,
@@ -21,6 +13,7 @@ import {
   type Feed,
   type Goal,
 } from '../lib/workspace'
+import Workflow from '../Workflow'
 import { Alert, Empty, Facts, Filter, Heading, Receipt, Status } from '../ui'
 
 const actions = [
@@ -41,19 +34,6 @@ interface Props {
   projects: ProjectSummary[]
   initialProject: string
   disabled: boolean
-}
-
-function Contours() {
-  return (
-    <svg className="contours" aria-hidden="true" viewBox="0 0 420 130" fill="none">
-      {Array.from({ length: 31 }, (_, i) => (
-        <path
-          key={i}
-          d={`M0 ${105 - i} C 98 ${130 - i * 2}, 98 ${-46 + 4 * i}, 210 ${63 + i * 1.8} S 330 ${-48 + i * 4.8}, 450 ${23 + i * 2.8}`}
-        />
-      ))}
-    </svg>
-  )
 }
 
 export default function Goals({
@@ -247,9 +227,11 @@ export default function Goals({
   return (
     <>
       <header className="hero">
-        <Contours />
-        <h1>What’s your goal?</h1>
-        <p>Name a goal and choose a local check. You’ll approve it before it runs.</p>
+        <div>
+          <h1>What’s your goal?</h1>
+          <p>Choose a local check. You’ll review its scope and approve it before it runs.</p>
+        </div>
+        <Workflow />
       </header>
       {composer}
       <p className="hint">
@@ -283,13 +265,22 @@ export default function Goals({
           })}
           {!filtered?.length && (
             <Empty>
-              {!filtered
-                ? goals.error
-                  ? 'History unavailable'
-                  : 'Loading goals…'
-                : query
-                  ? 'No goals match your search.'
-                  : 'Save a goal to return to its tasks and receipts here.'}
+              {!filtered ? (
+                goals.error ? (
+                  'History unavailable'
+                ) : (
+                  'Loading goals…'
+                )
+              ) : query ? (
+                <>
+                  No matching goals. <button onClick={() => setQuery('')}>Clear search</button>
+                </>
+              ) : (
+                <>
+                  Save your first goal to return to its tasks and receipts here.{' '}
+                  <a href="#projects">Browse projects →</a>
+                </>
+              )}
             </Empty>
           )}
         </div>
@@ -315,8 +306,6 @@ export function Task({
     ((task.action === gitAction && !sandbox) || (task.action === testAction && !!sandbox)) &&
     (!receipt || !!receipt.sandbox === !!sandbox)
   const active = state === 'pending' || state === 'approved'
-  const step =
-    state === 'pending' ? 1 : state === 'approved' ? 2 : state === 'checking' ? 3 : receipt ? 4 : -1
   function change(action: Transition) {
     setPending(action)
     void perform(async () => {
@@ -359,22 +348,11 @@ export function Task({
           {sandbox ? <FlaskConical /> : <GitBranch />}
           {taskName(task)}
         </h2>
-        <Status value={taskState(task)} />
+        <span aria-live="polite">
+          <Status value={taskState(task)} />
+        </span>
       </div>
-      {supported && step > 0 && (
-        <ol className="steps">
-          {['Scope', 'Approve', 'Launch', 'Activity', 'Receipt'].map((label, i) => (
-            <li
-              key={label}
-              aria-current={step === i ? 'step' : undefined}
-              className={step > i ? 'done' : ''}
-            >
-              <span>{step > i ? <Check size={13} /> : i + 1}</span>
-              {label}
-            </li>
-          ))}
-        </ol>
-      )}
+      {supported && <Workflow task={task} stale={disabled} />}
       {state === 'expired' && <p>This approval expired. Request a fresh scope to continue.</p>}
       {!supported ? (
         <Alert>Unsupported action or missing scope. Launch unavailable.</Alert>

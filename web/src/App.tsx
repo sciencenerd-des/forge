@@ -82,7 +82,7 @@ export default function App() {
     setUpdating(false)
   }
   return (
-    <div className="shell">
+    <div className="shell" data-stale={stale || !!runs.error || undefined}>
       <a
         href="#main"
         className="skip"

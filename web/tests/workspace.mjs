@@ -296,6 +296,11 @@ try {
     if (screens)
       await page.screenshot({ path: screens + '/' + name + '-' + width + '.png', fullPage: false })
   }
+  const stage = page.locator('.snapshot').first().locator('[aria-current="step"]')
+  async function assertStage(title, note) {
+    await stage.getByText(note, { exact: true }).waitFor()
+    assert((await stage.textContent()).includes(title))
+  }
   if (screens) await mkdir(screens, { recursive: true })
   for (const width of [1440, 768, 360]) {
     await page.setViewportSize({ width, height: width === 360 ? 800 : 900 })
@@ -311,9 +316,45 @@ try {
       ['goals/' + sessions[1].id, 'Test process evidence'],
     ]) {
       await open(path, text)
+      assert.equal(
+        await page.evaluate(() => document.getAnimations().length),
+        0,
+        'Reduced motion must suppress transitions and animations',
+      )
       await snap(path.startsWith('goals/') ? 'receipt' : path.replace('/', '-'), width)
     }
   }
+  // Observe browser animation events, including quick entry effects on fast machines.
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => {
+    window.effects = []
+    document.addEventListener('animationstart', (event) => window.effects.push(event.animationName))
+  })
+  await open('goals', 'What’s your goal?')
+  await page.waitForFunction(() =>
+    ['surface-in', 'unfurl', 'orbit-in'].every((name) => window.effects.includes(name)),
+  )
+  assert.equal(await page.locator('.guide [aria-current]').count(), 0)
+  await page.waitForFunction(() => document.getAnimations().length === 0)
+  await snap('settled', 360)
+  await label('Search goals').fill('Empty search fixture')
+  await button('Clear search').click()
+  await show('Check the release branch')
+  await open('goals/' + sessions[3].id, 'Image unavailable')
+  await assertStage('Receipt', 'blocked')
+  const previous = tasks[3].receipt
+  tasks[3].receipt = { ...previous, status: 'failed', checks: [{ name: sandbox.command, exit_code: 1 }] }
+  await button('Refresh workspace').click()
+  await assertStage('Receipt', 'failed')
+  assert.equal(await page.locator('.snapshot .pass').count(), 0)
+  tasks[3].receipt = previous
+  tasks[0].state = 'expired'
+  await open('goals/' + sessions[0].id, 'Check the release branch')
+  await button('Refresh workspace').click()
+  await assertStage('Approval', 'expired')
+  assert.equal(await button('Approve Git check').count(), 0)
+  tasks[0].state = 'pending'
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   assert.deepEqual(writes, [])
   await page.getByRole('navigation').getByRole('link', { name: 'Goals & tasks' }).press('Enter')
   await show('General coding and diff export')
@@ -321,16 +362,21 @@ try {
   await label('Goal title').fill('Check a local fixture')
   await label('Goal title').press('Control+Enter')
   await button('Approve Git check').waitFor()
+  await assertStage('Approval', 'Needed')
   assert.equal(writes.length, 2)
   await button('Approve Git check').click()
+  await assertStage('Run', 'Ready')
+  assert.equal(writes.length, 3)
   await button('Revoke approval').click()
   await page.reload()
   await show('revoked')
+  await assertStage('Approval', 'revoked')
   assert(!writes.some((p) => p.endsWith('/run')))
   await button('Review scope').click()
   await button('Approve Git check').click()
   await button('Run approved check').click()
   await show('Git metadata only')
+  await assertStage('Receipt', 'passed')
   await page.reload()
   await show('Git metadata only')
   assert.equal(writes.filter((p) => p.endsWith('/run')).length, 1)
@@ -347,14 +393,24 @@ try {
   await button('Review scope').click()
   await button('Deny').click()
   await show('denied')
+  await assertStage('Approval', 'denied')
   const interrupted = task(sessions[0].id, randomUUID(), 'sandbox.pytest_tests.v1')
   Object.assign(interrupted, { state: 'checking', recoverable: false, recover_after: stamp })
   tasks.unshift(interrupted)
   await page.reload()
   await show('Claim saved')
+  await assertStage('Run', 'Claimed')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const orbit = page.locator('.live .orbit')
+  await page.waitForFunction(() => document.querySelector('.live .orbit').getAnimations().length > 0)
+  assert.equal(await orbit.evaluate((el) => el.getAnimations()[0].effect.getTiming().iterations), 3)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await orbit.evaluate((el) => el.getAnimations().length), 0)
+  await snap('claimed', 360)
   assert(await button('Resolve interrupted claim').isDisabled())
   interrupted.recoverable = true
   await button('Refresh workspace').click()
+  await assertStage('Run', 'Recoverable')
   await button('Resolve interrupted claim').click()
   await show('Interrupted claim')
   assert.equal(writes.filter((p) => p.endsWith('/run')).length, 2)
@@ -447,7 +503,7 @@ try {
   assert(!writes.includes('/runtime/runs/start'))
   assert.deepEqual(unexpected, [])
   console.log(
-    'PASS routes, mobile and tablet layout, keyboard, scoped approvals, revocation, reload, receipts, scheduler, model budgets, stale and offline states',
+    'PASS bounded and reduced motion, durable workflow states, routes, mobile and tablet layout, keyboard, scoped approvals, revocation, reload, receipts, scheduler, model budgets, stale and offline states',
   )
 } finally {
   await browser?.close()
