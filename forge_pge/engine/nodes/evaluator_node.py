@@ -79,6 +79,9 @@ def _review_call_with_fallback(prompt: str, schema, max_tokens: int,
     try:
         return primary.generate_json(prompt, schema, max_tokens=max_tokens)
     except Exception as error:
+        from forge_pge.forge_runtime.local_provider import active_local_provider
+        if active_local_provider() is not None:
+            raise
         print(f"Reviewer unavailable ({str(error)[:120]}); retrying locally.")
         return fallback.generate_json(prompt, schema, max_tokens=max_tokens)
 

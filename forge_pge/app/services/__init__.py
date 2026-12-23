@@ -750,6 +750,9 @@ class MemoryService:
         return "distraction"
 
     def _rerank_results(self, query: str, items: List[Any], limit: int) -> List[Any]:
+        from forge_pge.forge_runtime.local_provider import active_local_provider
+        if active_local_provider() is not None:
+            return items[:limit]
         if not items:
             return items
         try:

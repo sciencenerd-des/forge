@@ -236,6 +236,9 @@ def prune_ollama_kv(model: str | None = None, timeout: int = 30) -> bool:
     """Unload ``model`` from the Ollama daemon (keep_alive=0), releasing its
     KV cache. Returns True on success; never raises — pruning is an
     optimization and must not take the loop down with it."""
+    from forge_pge.forge_runtime.local_provider import active_local_provider
+    if active_local_provider() is not None:
+        return False
     model = model or os.getenv("LLM_MODEL", "")
     if not model:
         return False

@@ -28,6 +28,9 @@ def _stable_json(value: Any) -> str:
 
 def compress_context_pack(db, *, project_id: str, goal_id: str | None,
                           task_id: str | None, pack: dict[str, Any]) -> dict[str, Any]:
+    from forge_pge.forge_runtime.local_provider import active_local_provider
+    if active_local_provider() is not None:
+        return pack
     if os.getenv("PGE_HEADROOM_ENABLED", "true").lower() not in {"1", "true", "yes", "on"}:
         return pack
 

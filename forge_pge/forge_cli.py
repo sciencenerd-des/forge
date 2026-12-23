@@ -46,6 +46,29 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 1 if args.goal_id and (result or {}).get("decision") == "blocked" else 0
 
 
+def _cmd_local_provider_check(args: argparse.Namespace) -> int:
+    from forge_pge.forge_runtime.local_provider import LocalProvider, LocalProviderError
+    from forge_pge.forge_runtime.local_provider_check import print_check
+
+    # Consume the dedicated credential in this diagnostic process only; no
+    # ambient OpenAI/Anthropic/etc. credential is consulted.
+    key = os.environ.pop("FORGE_UNSLOTH_API_KEY", None)
+    if args.key_prompt:
+        import getpass
+        import sys
+
+        if not sys.stdin.isatty():
+            raise SystemExit("--key-prompt requires an interactive terminal")
+        key = getpass.getpass("Unsloth local key: ") or None
+    try:
+        provider = LocalProvider(args.model_id, bearer=key, timeout=args.timeout,
+                                 reasoning_effort=args.reasoning)
+        return print_check(provider, probe_roles=args.probe_roles, output_tokens=args.probe_output_tokens)
+    except LocalProviderError as exc:
+        print(str(exc))
+        return 1
+
+
 def _cmd_abandon_run(args: argparse.Namespace) -> int:
     import json
 
@@ -126,6 +149,15 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--desc", default=None, help="goal description")
     pr.add_argument("--detached", action="store_true", help="run detached (survives this shell)")
     pr.set_defaults(func=_cmd_run)
+
+    local = sub.add_parser("local-provider-check", help="Verify exact Unsloth model on literal local endpoint")
+    local.add_argument("--model-id", required=True, help="Exact ID returned by Unsloth /v1/models")
+    local.add_argument("--probe-roles", action="store_true", help="Run synthetic prompts through real role adapters")
+    local.add_argument("--key-prompt", action="store_true", help="Read local bearer without echo")
+    local.add_argument("--timeout", type=float, default=120, help="Socket timeout (1–300 seconds)")
+    local.add_argument("--reasoning", choices=("none", "low", "medium", "high", "xhigh"), default=None)
+    local.add_argument("--probe-output-tokens", type=int, default=256, help="Max output tokens per probe (32–1024)")
+    local.set_defaults(func=_cmd_local_provider_check)
 
     pa_recover = sub.add_parser("abandon-run", help="Seal an uncertain explicit run; never restart or signal it")
     pa_recover.add_argument("--project", required=True)

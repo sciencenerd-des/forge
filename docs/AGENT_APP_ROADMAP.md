@@ -279,3 +279,82 @@ Ordinary tests remain offline and skip this Docker-only suite unless the
 explicit CI flag is set; the hosted job fails if Docker/image is unavailable.
 This validates the fixed pinned-test action, not PGE coding or the user's
 Mac/Unsloth runtime.
+
+### Milestone: strict explicit Unsloth model transport
+
+The exact-goal ledger now has a separately reviewable provider prerequisite.
+The explicit operator diagnostic targets only the literal local Unsloth
+endpoint `http://127.0.0.1:8888/v1`. It does not infer the ID from a
+default, alternate model or profile. Start Unsloth Desktop, load the model,
+leave automatic model switching off, and use the exact model ID advertised
+by its `GET /v1/models` endpoint. [Unsloth](https://unsloth.ai/) documents
+the OpenAI-compatible surface; [upstream model-list discussion](https://github.com/unslothai/unsloth/issues/9340)
+explains that downloaded quants can also be advertised:
+
+```sh
+forge local-provider-check --model-id EXACT_ADVERTISED_ID
+forge local-provider-check --model-id EXACT_ADVERTISED_ID --key-prompt
+forge local-provider-check --model-id EXACT_ADVERTISED_ID --probe-roles --reasoning low --probe-output-tokens 512
+```
+
+The default command sends only the GET advertisement request, no
+inference, and reports whether the selected entry explicitly says it is
+loaded (unknown if the endpoint omitted the flag). `--probe-roles` explicitly sends up to seven small **synthetic**
+diagnostic prompts through Forge's real general, planner, executor,
+evaluator, auditor, steward and escalation adapters. Four structured
+probes use the actual shipped plan, executor, evaluator and contract
+schemas, but neither execute code nor create a goal or approval. Real
+reply/structured response is required; each failed role halts remaining
+probes, and an unexpected response is not a pass. Socket timeout defaults
+to 120 seconds (configurable 1–300), request and response bodies are capped
+at 2 MiB, and output tokens default to a maximum of 256 per probe (operator-selectable
+32–1024 with `--probe-output-tokens`). The socket
+timeout is not a total wall-clock deadline.
+
+Local bearer is optional. Prefer the masked prompt if the server requires
+it; alternatively the dedicated `FORGE_UNSLOTH_API_KEY` process environment
+can be provided by the operator's secure configuration. The CLI consumes
+it into memory and never persists or prints it, nor reads an ambient
+provider API key for authentication. Do not put the key in shell arguments,
+commit it, or paste it into the model prompt.
+
+Within the explicit process-scoped binding, all seven model call paths
+use one exact ID and a direct HTTP connection to literal IPv4 loopback.
+Only GET models and POST chat completions are allowed, without DNS
+hostname selection, proxy environment, redirect following, retry,
+automatic detection, configured SDK client, cloud/Codex escalation or
+reviewer fallback. The server must advertise exactly one matching ID, explicitly report it
+loaded before binding and immediately before every inference request, and
+include the same ID in its chat response. Missing or different IDs and
+false/unknown loaded flags fail closed for inference; Forge does not
+request model loading or switching. Server state can still change between
+checks, so automatic switching should remain disabled. Each chat request disables
+Unsloth server tools and requests context-overflow errors rather than
+silent truncation. Forge rejects tool/function calls, truncated output,
+and non-normal finish status; it never dispatches diagnostic tool calls.
+The diagnostic does not prove token budgets for real PGE context; that
+requires the existing exact Unsloth token-counter path to be integrated
+with the approved coding runtime. Inherited role-specific models, endpoints, dialects, API
+keys and retry configuration are ignored. Optional embedding generation,
+reranker, Headroom, automatic documentation research, external web search
+helper and Ollama cache pruning are disabled within the binding. The
+binding is not activated by env configuration and rejects concurrent
+bindings rather than switching models. The diagnostic avoids recording
+tokens against any inherited detached run identity; results contain role
+status and exact ID, not model reply text or provider error bodies. It is
+not proof of local model weights or of the local server's own upstream
+behavior, just the exact transport and advertised response identity.
+
+**Do not wire the diagnostic into general PGE execution yet.** Existing
+project tools, sandbox networking, evaluator commands, subprocesses,
+worktree sync and artifact egress have not been converted into an
+approved offline/isolated coding boundary. The role probe invokes no such
+tools and contains no project/workspace data. Existing adapter imports
+may initialize local metadata storage; no PGE goal, task, or credential
+record is created by this diagnostic. Strict local transport is not a
+process-wide firewall. Synthetic loopback HTTP fixtures verify real wire
+requests and adapter routing, not Muse capability, actual local latency,
+or the user's Mac. The final approved PGE milestone must bind the exact
+credential-free endpoint/model/input digest to the durable claim, acquire
+separate ephemeral auth only for that run, execute on a pinned isolated
+snapshot, and present a bounded review-only diff without host mutation.

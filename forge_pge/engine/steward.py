@@ -28,6 +28,9 @@ STEWARD_MODEL = (os.getenv("PGE_STEWARD_MODEL")
 
 
 def _chat(prompt: str, max_tokens: int = 400, timeout: int = 90) -> str:
+    from forge_pge.forge_runtime.local_provider import active_local_provider, strict_chat
+    if active_local_provider() is not None:
+        return strict_chat([{"role": "user", "content": prompt}], max_tokens=max_tokens)
     body = {"model": STEWARD_MODEL,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1, "max_tokens": max_tokens,

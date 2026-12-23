@@ -1,0 +1,166 @@
+"""Explicit, process-scoped Unsloth transport; never consult legacy profiles.
+
+This is a model transport boundary, not a general-purpose network sandbox.
+The local diagnostic does not execute project code or launch PGE.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+HOST = "127.0.0.1"
+PORT = 8888
+BASE_URL = f"http://{HOST}:{PORT}/v1"
+MAX_BYTES = 2 * 1024 * 1024
+
+
+class LocalProviderError(RuntimeError):
+    """The exact explicitly selected local provider could not be used."""
+
+
+@dataclass(frozen=True)
+class LocalProvider:
+    model_id: str
+    bearer: str | None = field(default=None, repr=False)
+    timeout: float = 120
+    reasoning_effort: str | None = None
+
+    def __post_init__(self):
+        if (not isinstance(self.model_id, str) or not self.model_id.strip()
+                or self.model_id != self.model_id.strip() or len(self.model_id) > 512
+                or any(ord(c) < 32 or ord(c) == 127 for c in self.model_id)
+                or self.model_id.casefold() == "auto"):
+            raise LocalProviderError("Supply one exact advertised model ID, not auto")
+        if self.bearer is not None and (
+            not isinstance(self.bearer, str) or not self.bearer or len(self.bearer) > 4096
+            or any(not 33 <= ord(c) <= 126 for c in self.bearer)
+        ):
+            raise LocalProviderError("Invalid local credential")
+        if not 1 <= self.timeout <= 300:
+            raise LocalProviderError("Local provider timeout must be between 1 and 300 seconds")
+        if self.reasoning_effort not in {None, "none", "low", "medium", "high", "xhigh"}:
+            raise LocalProviderError("Invalid explicit reasoning effort")
+
+    def _request(self, method: str, path: str, body: dict | None = None) -> dict:
+        # HTTPConnection uses the literal IPv4 loopback address; no DNS name,
+        # proxy env, redirect handler, SDK fallback, or caller-supplied URL.
+        if (method, path) not in {("GET", "/v1/models"), ("POST", "/v1/chat/completions")}:
+            raise LocalProviderError("Unexpected local provider route")
+        try:
+            encoded = json.dumps(body, ensure_ascii=True, allow_nan=False).encode("utf-8") if body is not None else None
+        except (TypeError, ValueError):
+            raise LocalProviderError("Invalid local model request") from None
+        if encoded is not None and len(encoded) > MAX_BYTES:
+            raise LocalProviderError("Local model request exceeds byte limit")
+        headers = {"Accept": "application/json", "Connection": "close"}
+        if encoded is not None:
+            headers["Content-Type"] = "application/json"
+        if self.bearer is not None:
+            headers["Authorization"] = "Bearer " + self.bearer
+        conn = http.client.HTTPConnection(HOST, PORT, timeout=self.timeout)
+        try:
+            conn.request(method, path, body=encoded, headers=headers)
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    # Never log the response body, Location header or bearer.
+                    raise LocalProviderError(f"Local provider returned HTTP {response.status}; no fallback")
+                raw = response.read(MAX_BYTES + 1)
+                if len(raw) > MAX_BYTES:
+                    raise LocalProviderError("Local provider response exceeds byte limit")
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    raise LocalProviderError("Invalid local response object")
+                return data
+        except (OSError, http.client.HTTPException, UnicodeError, ValueError):
+            raise LocalProviderError("Local provider request failed or returned invalid JSON; no fallback") from None
+        finally:
+            conn.close()
+
+    def verify_model(self, *, require_loaded: bool = False) -> bool | None:
+        data = self._request("GET", "/v1/models")
+        listed = data.get("data")
+        matches = [item for item in listed if isinstance(item, dict) and item.get("id") == self.model_id] if isinstance(listed, list) else []
+        if len(matches) != 1:
+            raise LocalProviderError("Requested model ID is missing or ambiguous in local advertisement")
+        if matches[0].get("type") in ("embedding", "embeddings"):
+            raise LocalProviderError("Requested model is advertised as embeddings, not chat")
+        loaded = matches[0].get("loaded")
+        loaded = loaded if type(loaded) is bool else None
+        if require_loaded and loaded is not True:
+            raise LocalProviderError("Requested model is not explicitly reported loaded; refusing model switch")
+        return loaded
+
+    def chat(self, messages: list[dict[str, Any]], *, max_tokens: int, schema: dict | None = None) -> str:
+        if type(max_tokens) is not int or not 1 <= max_tokens <= 8192:
+            raise LocalProviderError("Local output token limit must be between 1 and 8192")
+        body: dict[str, Any] = {
+            "model": self.model_id, "messages": messages, "stream": False,
+            "temperature": 0.1, "max_tokens": max_tokens,
+            "enable_tools": False, "context_overflow": "error",
+        }
+        if schema is not None:
+            body["response_format"] = schema
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
+        # Studio may list downloaded but unloaded models. Recheck residency
+        # before every prompt; a missing flag never authorizes a load.
+        self.verify_model(require_loaded=True)
+        data = self._request("POST", "/v1/chat/completions", body)
+        if data.get("model") != self.model_id:
+            raise LocalProviderError("Local response did not identify the exact selected model")
+        choices = data.get("choices")
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            raise LocalProviderError("Local response must contain one choice")
+        choice = choices[0]
+        if choice.get("finish_reason") != "stop":
+            raise LocalProviderError("Local completion did not stop normally")
+        message = choice.get("message")
+        if not isinstance(message, dict) or message.get("tool_calls") not in (None, []) or message.get("function_call") is not None:
+            raise LocalProviderError("Local response attempted tool/function calls")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise LocalProviderError("Local response is missing text content")
+        return content
+
+
+_binding: LocalProvider | None = None
+_lock = threading.Lock()
+
+
+def active_local_provider() -> LocalProvider | None:
+    return _binding
+
+
+@contextmanager
+def bind_local_provider(provider: LocalProvider):
+    """Single process-wide binding (also visible to graph worker threads).
+
+    No env-triggered activation; only trusted operator code can bind. Reject
+    overlapping contexts instead of letting one task replace another's model.
+    Callers must not start background work that outlives the binding.
+    """
+    global _binding
+    with _lock:
+        if _binding is not None:
+            raise LocalProviderError("A local provider is already bound")
+        provider.verify_model(require_loaded=True)
+        _binding = provider
+    try:
+        yield provider
+    finally:
+        with _lock:
+            _binding = None
+
+
+def strict_chat(messages: list[dict], *, max_tokens: int, schema: dict | None = None,
+                model_id: str | None = None) -> str:
+    provider = active_local_provider()
+    if provider is None:
+        raise LocalProviderError("No explicit local provider is bound")
+    if model_id is not None and model_id != provider.model_id:
+        raise LocalProviderError("Conflicting model ID; explicit local binding cannot be overridden")
+    return provider.chat(messages, max_tokens=max_tokens, schema=schema)
