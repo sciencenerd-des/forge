@@ -44,7 +44,7 @@ def test_over_threshold_folds_middle_keeps_head_and_tail():
     assert report["compacted"] is True
     assert out[0] == msgs[0]                      # system pack verbatim
     assert out[-4:] == msgs[-4:]                  # working set verbatim
-    assert len(out) == 1 + 1 + 4                  # head + summary + tail
+    assert len(out) == 1 + 2 + 4                  # head + summary/delimiter + tail
     assert report["tokens_after"] < report["tokens_before"]
 
 
@@ -184,7 +184,7 @@ def test_unrecognized_user_and_system_instruction_stops_projection():
     out, report = compact_messages(msgs, threshold_tokens=100, keep_recent=2)
     assert report['compacted']
     assert report['folded_messages'] == 4
-    assert out[2:] == msgs[5:]
+    assert out[3:] == msgs[5:]
 
 
 def test_large_single_line_has_bounded_summary_and_over_trigger_report():

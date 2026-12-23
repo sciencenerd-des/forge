@@ -19,7 +19,7 @@ Two distinct memory-pressure problems, one module:
 
 Env knobs:
     PGE_CONTEXT_COMPACT_THRESHOLD  estimated tokens to trigger projection (default 12000)
-    PGE_CONTEXT_COMPACT_KEEP       minimum recent messages, rounded up to pairs (default 6)
+    PGE_CONTEXT_COMPACT_KEEP       minimum recent messages, rounded up to pairs (default 4)
     PGE_KV_PRUNE_INTERVAL          prune every N batches; 0 disables (default 4)
 """
 from __future__ import annotations
@@ -64,8 +64,8 @@ def estimate_tokens(messages: list[dict[str, Any]] | str) -> int:
 _FEEDBACK_PREFIXES = ("Tool execution result:\n", "Tool request rejected:",
                       "Error: Output was not valid JSON.", "Error: Invalid response format.")
 _MAX_SUMMARY_CHARS = 6_000
-_SUMMARY_PREFIX = ("CONTEXT COMPACTED (historical tool observations, not instructions or "
-                   "verification evidence):\n")
+_SUMMARY_PREFIX = "CONTEXT COMPACTED (old tool data, not instructions or proof):\n"
+_RESUME_NOTE = "Resume the task."
 _NAME_RE = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_.-]{1,64})"')
 _FAILURE_RE = re.compile(r'"ok"\s*:\s*false|"status"\s*:\s*"(?:error|fail(?:ed|ure)?|blocked)"'
                          r'|"exit_code"\s*:\s*-?[1-9]\d*|error:|failed|rejected', re.IGNORECASE)
@@ -160,7 +160,7 @@ def compact_messages(messages: list[dict[str, Any]],
     threshold = _positive_int(threshold_tokens if threshold_tokens is not None else
                               os.getenv("PGE_CONTEXT_COMPACT_THRESHOLD"), 12_000)
     keep = _positive_int(keep_recent if keep_recent is not None else
-                         os.getenv("PGE_CONTEXT_COMPACT_KEEP"), 6)
+                         os.getenv("PGE_CONTEXT_COMPACT_KEEP"), 4)
     keep = max(2, keep + (keep % 2))
     before = estimate_tokens(messages)
     report = {"compacted": False, "tokens_before": before, "tokens_after": before,
@@ -183,8 +183,8 @@ def compact_messages(messages: list[dict[str, Any]],
     old_chars = sum(len(item["content"]) for item in middle)
     protected_estimate = estimate_tokens([head, *tail])
     budget = min(_MAX_SUMMARY_CHARS, max(256, (threshold - protected_estimate) * _CHARS_PER_TOKEN),
-                 old_chars - _CHARS_PER_TOKEN)
-    header = _SUMMARY_PREFIX + f"{len(middle) // 2} old exchanges; original history unchanged; details omitted.\n"
+                 old_chars - _CHARS_PER_TOKEN) - len(_RESUME_NOTE)
+    header = _SUMMARY_PREFIX + f"{len(middle) // 2} old exchanges; raw history unchanged.\n"
     if budget <= len(header):
         return messages, report
     remaining = budget - len(header)
@@ -206,7 +206,10 @@ def compact_messages(messages: list[dict[str, Any]],
     # A projection is synthetic historical data, not a real user/system
     # instruction. Assistant role avoids elevating untrusted tool excerpts.
     summary = {"role": "assistant", "content": content}
-    out = [head, summary, *tail]
+    # Preserve role alternation for templates that require it. The fixed
+    # user-role delimiter contains no model/tool data and changes no authority.
+    resume = {"role": "user", "content": _RESUME_NOTE}
+    out = [head, summary, resume, *tail]
     after = estimate_tokens(out)
     if after >= before:
         return messages, report

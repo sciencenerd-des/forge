@@ -14,6 +14,7 @@ def test_executor_projects_both_requests_and_records_only_metadata(monkeypatch, 
     steward = importlib.import_module('forge_pge.engine.steward')
     (tmp_path / 'first.txt').write_text('OLD_FILE_PAYLOAD ' * 200)
     (tmp_path / 'second.txt').write_text('RECENT_FILE_PAYLOAD ' * 200)
+    (tmp_path / 'third.txt').write_text('THIRD_FILE_PAYLOAD ' * 200)
     from forge_pge.app.models import ForgeEvent, ForgeGoal, ForgeProject, ForgeTask
     from forge_pge.app.services import MemoryService
 
@@ -31,6 +32,7 @@ def test_executor_projects_both_requests_and_records_only_metadata(monkeypatch, 
     model.generate_chat.side_effect = [
         json.dumps({'type': 'tool_call', 'name': 'read_file', 'arguments': {'path': 'first.txt'}}),
         json.dumps({'type': 'tool_call', 'name': 'read_file', 'arguments': {'path': 'second.txt'}}),
+        json.dumps({'type': 'tool_call', 'name': 'read_file', 'arguments': {'path': 'third.txt'}}),
         json.dumps({'type': 'heartbeat', 'progress_summary': 'Inspected files'}),
     ]
     monkeypatch.setattr(executor, 'SessionLocal', Mock())
@@ -40,10 +42,10 @@ def test_executor_projects_both_requests_and_records_only_metadata(monkeypatch, 
     monkeypatch.setattr(executor, 'get_workspace', lambda project, workspace: HostWorkspace(str(tmp_path)))
     monkeypatch.setattr(executor, 'executor_llm', model)
     monkeypatch.setattr(auditor, 'load_audit_tests', lambda db, project: [])
-    monkeypatch.setattr(steward, 'compact_context', lambda project, title: '')
-    monkeypatch.setenv('PGE_MAX_EXECUTOR_ITERATIONS', '3')
-    monkeypatch.setenv('PGE_CONTEXT_COMPACT_THRESHOLD', '50')
-    monkeypatch.setenv('PGE_CONTEXT_COMPACT_KEEP', '2')
+    monkeypatch.setattr(steward, 'compact_context', lambda project, title: 'Protected briefing. ' * 4000)
+    monkeypatch.delenv('PGE_MAX_EXECUTOR_ITERATIONS', raising=False)
+    monkeypatch.delenv('PGE_CONTEXT_COMPACT_THRESHOLD', raising=False)
+    monkeypatch.delenv('PGE_CONTEXT_COMPACT_KEEP', raising=False)
     raw_snapshots = []
     real_compactor = executor.compact_messages
     def capture(messages):
@@ -57,8 +59,10 @@ def test_executor_projects_both_requests_and_records_only_metadata(monkeypatch, 
     acting_messages = model.generate_chat.call_args_list[-1].args[0]
     assert reasoning_messages[:-1] == acting_messages
     assert acting_messages[0] == raw_snapshots[0][0] == raw_snapshots[-1][0]
-    assert acting_messages[-2:] == raw_snapshots[-1][-2:]
-    assert 'RECENT_FILE_PAYLOAD' in acting_messages[-1]['content']
+    assert acting_messages[-4:] == raw_snapshots[-1][-4:]
+    assert 'RECENT_FILE_PAYLOAD' in acting_messages[-3]['content']
+    assert 'THIRD_FILE_PAYLOAD' in acting_messages[-1]['content']
+    assert [m['role'] for m in acting_messages] == ['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user']
     assert 'CONTEXT COMPACTED' in acting_messages[1]['content']
     assert 'OLD_FILE_PAYLOAD' not in acting_messages[1]['content']
     assert 'OLD_FILE_PAYLOAD' in str(raw_snapshots[-1])
@@ -66,13 +70,13 @@ def test_executor_projects_both_requests_and_records_only_metadata(monkeypatch, 
     last = events[-1]
     assert last['event_type'] == 'executor_context_projection'
     assert last['project_id'] == 'p' and last['task_id'] == 'task'
-    assert last['metadata']['compacted'] and last['metadata']['iteration'] == 3
+    assert last['metadata']['compacted'] and last['metadata']['iteration'] == 4
     assert last['metadata']['tokens_after'] < last['metadata']['tokens_before']
     assert last['metadata']['still_over_threshold']
     assert 'OLD_FILE_PAYLOAD' not in json.dumps(events) and 'RECENT_FILE_PAYLOAD' not in json.dumps(events)
     rows = sqlite_db.query(ForgeEvent).filter_by(project_id='p', task_id='task').all()
     assert len(rows) == len(events)
-    matching = [row for row in rows if row.event_metadata.get('iteration') == 3]
+    matching = [row for row in rows if row.event_metadata.get('iteration') == 4]
     assert len(matching) == 1 and matching[0].event_metadata == last['metadata']
     assert all(row.event_type == 'executor_context_projection' for row in rows)
     assert all('not verification evidence' in row.content for row in rows)
@@ -126,3 +130,38 @@ def test_projection_event_write_failure_does_not_block_model(monkeypatch, tmp_pa
     model.generate_chat.assert_called_once()
     service.record_event.assert_called_once()
     service.record_test_run.assert_not_called()
+
+
+def test_projected_role_sequence_survives_both_provider_adapters(monkeypatch):
+    import forge_pge.forge_runtime.llm as llm
+    from forge_pge.forge_runtime import usage
+    from forge_pge.forge_runtime.context_compactor import compact_messages
+
+    history = [{'role': 'user', 'content': 'original instructions'}]
+    for index in range(3):
+        history.extend([{'role': 'assistant', 'content': '{"name":"read_file"}'},
+                        {'role': 'user', 'content': 'Tool execution result:\n' + 'error in file.py\n' * 100}])
+    projected, report = compact_messages(history, threshold_tokens=50, keep_recent=4)
+    assert report['compacted']
+    assert [msg['role'] for msg in projected] == ['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user']
+    client = Mock()
+    client._forge_model = 'synthetic-local'
+    client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='ok'))])
+    monkeypatch.setattr(llm, 'client_for', lambda role: client)
+    monkeypatch.setattr(llm.forge_config, 'llm_dialect', lambda role: 'openai')
+    monkeypatch.setattr(usage, 'record_response_usage', lambda result: None)
+    assert llm.LLM('executor').generate_chat(projected) == 'ok'
+    assert client.chat.completions.create.call_args.kwargs['messages'] == projected
+    captured = {}
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return b'{"message":{"content":"ok"}}'
+    def urlopen(request, timeout):
+        captured['messages'] = json.loads(request.data)['messages']
+        return Response()
+    monkeypatch.setattr(llm.forge_config, 'llm_dialect', lambda role: 'ollama')
+    monkeypatch.setattr(llm.forge_config, 'provider_for', lambda role: {'base_url': 'http://127.0.0.1:11434/v1', 'api_key': 'fake', 'timeout': 1})
+    monkeypatch.setattr(llm.urllib.request, 'urlopen', urlopen)
+    assert llm.LLM('executor').generate_chat(projected) == 'ok'
+    assert captured['messages'] == projected

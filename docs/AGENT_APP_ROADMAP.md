@@ -103,11 +103,14 @@ complete pairs, unexpected user/system messages, and all later messages remain
 verbatim in their original order. The historical note uses the assistant role
 and prioritizes recent failure observations before ordinary successful details.
 It is explicitly untrusted context, not authority or independent completion
-evidence.
+evidence. A short fixed harness delimiter (no raw tool data) follows the note to
+preserve assistant/user alternation expected by local chat templates.
 
 `PGE_CONTEXT_COMPACT_THRESHOLD` is an approximate chars/4 trigger, not the model's
 context window. `PGE_CONTEXT_COMPACT_KEEP` is a minimum recent message count
-rounded up to complete pairs. If protected instructions and working messages
+rounded up to complete pairs (default four messages, allowing one old pair to
+project on step four of the normal four-decision executor when pressure exceeds
+the estimate trigger). If protected instructions and working messages
 alone exceed the threshold, Forge preserves them and reports the projection is
 still above the estimate trigger; it does not invent a real token count. Only the
 older-history **summary** is bounded, not the complete request including the
@@ -123,4 +126,5 @@ the trigger. It contains no raw transcript or summary; a logging failure does no
 block the executor or imply that an event was written. Existing file/test verdicts
 are unchanged. These events are not a resumable transcript. A durable append-only
 session tree with explicit parent links, real context-token telemetry and user
-branching remains a future milestone.
+branching remains a future milestone. The configured provider adapters pass the
+message list through; no live Muse chat-template acceptance has been run.
