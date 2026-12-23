@@ -105,7 +105,9 @@ export function Receipt({
       </div>
       <p>
         {row.sandbox?.coding
-          ? 'The test process result is recorded below. Review the patch before using it. Nothing was applied.'
+          ? row.review
+            ? 'Review the patch and the recorded test results. Nothing was applied.'
+            : 'Forge could not confirm a tested candidate for review.'
           : row.sandbox
             ? 'Test process evidence only. Independent PGE verification is separate.'
             : 'Git metadata only. No project tests were run.'}

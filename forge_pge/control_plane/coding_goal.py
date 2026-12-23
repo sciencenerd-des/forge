@@ -308,4 +308,3 @@ def _loop(scope, baseline, files, digest, key, checkpoint):
     return {"status": "passed" if checks[-1]["exit_code"] == 0 else "failed", "reason": None,
             "commit": scope["commit"], "checks": checks, "sandbox": scope, "cleanup": "removed",
             "review": {**patch, "tools": tools, "input_tokens": provider.counts}}
-
