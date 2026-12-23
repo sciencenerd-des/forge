@@ -51,6 +51,7 @@ class InboxTask(Base):
     created_at: Mapped[str] = mapped_column(String(40))
     expires_at: Mapped[str] = mapped_column(String(40))
     decided_at: Mapped[str | None] = mapped_column(String(40))
+    revoked_at: Mapped[str | None] = mapped_column(String(40))
     completed_at: Mapped[str | None] = mapped_column(String(40))
     receipt: Mapped[dict | None] = mapped_column(JSON)
 
@@ -107,10 +108,11 @@ class TaskOut(BaseModel):
     action: str
     checkout: str
     digest: str
-    state: Literal["pending", "approved", "denied", "expired", "complete"]
+    state: Literal["pending", "approved", "denied", "revoked", "expired", "complete"]
     created_at: str
     expires_at: str
     decided_at: str | None
+    revoked_at: str | None
     completed_at: str | None
     receipt: ReceiptOut | None
 
@@ -149,7 +151,7 @@ def task_public(row: InboxTask) -> dict:
             "action": row.action, "checkout": row.checkout, "digest": row.digest,
             "state": "expired" if expired else row.state,
             "created_at": row.created_at, "expires_at": row.expires_at,
-            "decided_at": row.decided_at, "completed_at": row.completed_at,
+            "decided_at": row.decided_at, "revoked_at": row.revoked_at, "completed_at": row.completed_at,
             "receipt": row.receipt}
 
 
@@ -257,6 +259,28 @@ def decide(session_id: UUID, task_id: UUID, body: DecisionInput,
     if current.state == target and current.expires_at > now():
         return task_public(current)
     raise HTTPException(409, "Decision is no longer available")
+
+
+@router.post("/sessions/{session_id}/tasks/{task_id}/revoke", response_model=TaskOut)
+def revoke(session_id: UUID, task_id: UUID, body: ScopeInput,
+           db: Session = Depends(db_session)) -> dict:
+    row = require_task(db, session_id, task_id)
+    check_scope(row, body.digest)
+    stamp = now()
+    result = db.execute(update(InboxTask).where(
+        InboxTask.id == row.id, InboxTask.session_id == str(session_id),
+        InboxTask.digest == body.digest, InboxTask.state == "approved",
+        InboxTask.expires_at > stamp,
+    ).values(state="revoked", revoked_at=stamp).execution_options(synchronize_session=False))
+    if result.rowcount == 1:
+        db.commit()
+        db.refresh(row)
+        return task_public(row)
+    db.rollback()
+    current = require_task(db, session_id, task_id)
+    if current.state == "revoked":
+        return task_public(current)
+    raise HTTPException(409, "Approval is no longer revocable")
 
 
 @router.post("/sessions/{session_id}/tasks/{task_id}/run", response_model=TaskOut)

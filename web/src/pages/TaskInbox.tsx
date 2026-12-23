@@ -71,9 +71,10 @@ export default function TaskInbox({ client, projects }: { client: ControlPlaneCl
     })
   }
 
-  async function transition(task: InboxTask, action: 'approve' | 'deny' | 'run') {
+  async function transition(task: InboxTask, action: 'approve' | 'deny' | 'run' | 'revoke') {
     await perform(async () => {
       const changed = action === 'run' ? await client.runInboxTask(task.session_id, task.id, task.digest) :
+        action === 'revoke' ? await client.revokeInboxTask(task.session_id, task.id, task.digest) :
         await client.decideInboxTask(task.session_id, task.id, task.digest, action === 'approve')
       setTasks(rows => rows.map(row => row.id === changed.id ? changed : row))
     })
@@ -121,12 +122,16 @@ export default function TaskInbox({ client, projects }: { client: ControlPlaneCl
         <p className="text-xs break-all text-slate-400">Scope digest: {task.digest}</p>
         <p className="text-xs text-slate-400">Approval expires: {new Date(task.expires_at).toLocaleString()}. HEAD is resolved at execution.</p>
         {task.decided_at && <p className="text-xs text-slate-400">Decision recorded: {new Date(task.decided_at).toLocaleString()}</p>}
+        {task.revoked_at && <p className="text-xs text-slate-400">Approval revoked: {new Date(task.revoked_at).toLocaleString()}</p>}
         <div className="flex gap-2 mt-2">
           {task.state === 'pending' && <>
             <button className="bg-blue-700 px-3 py-1 rounded disabled:opacity-50" disabled={busy} onClick={() => void transition(task, 'approve')}>Approve this read-only check</button>
             <button className="border border-slate-600 px-3 py-1 rounded disabled:opacity-50" disabled={busy} onClick={() => void transition(task, 'deny')}>Deny</button>
           </>}
-          {task.state === 'approved' && <button className="bg-emerald-700 px-3 py-1 rounded disabled:opacity-50" disabled={busy} onClick={() => void transition(task, 'run')}>Run approved check</button>}
+          {task.state === 'approved' && <>
+            <button className="bg-emerald-700 px-3 py-1 rounded disabled:opacity-50" disabled={busy} onClick={() => void transition(task, 'run')}>Run approved check</button>
+            <button className="border border-slate-600 px-3 py-1 rounded disabled:opacity-50" disabled={busy} onClick={() => void transition(task, 'revoke')}>Revoke approval</button>
+          </>}
         </div>
         {task.receipt && <section className="mt-3 text-sm" aria-label="Check receipt">
           <p className="font-semibold">Receipt: {task.receipt.status}</p>

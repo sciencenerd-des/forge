@@ -135,7 +135,7 @@ message list through; no live Muse chat-template acceptance has been run.
 Tasks now has a session inbox that persists named, project-bound sessions and
 fixed read-only Git check requests in the existing control-plane database.
 Create a session, request a check, explicitly approve or deny it, and separately
-run the approved check. Reopen a saved session after reload/restart. Approval
+run the approved check (or revoke approval before it runs). Reopen a saved session after reload/restart. Approval
 shows the registered canonical checkout, action, project, digest and expiry.
 The sole permitted action resolves HEAD at execution and reads its pinned root
 tree; it does not run PGE, a project test, a model or arbitrary shell, and it
@@ -145,7 +145,7 @@ The existing authenticated installation is the single operator boundary (not
 multi-user accounts). The approval is tied to session/task/project/path/action,
 expires in 24 hours, and cannot be reused for a different action. The server
 checks the registered checkout again before running. Duplicate create requests
-with the same UUID return the existing item; decisions and execution use atomic
+with the same UUID return the existing item; decisions, revocation and execution use atomic
 compare-and-set state transitions. A check and its completed inbox receipt
 commit together. An interrupted transaction may repeat a read-only check on
 retry, but cannot leave a second committed receipt. The receipt's verdict
@@ -153,7 +153,7 @@ remains separate from the task's completion: blocked/failed Git checks still
 produce an honest receipt. The inbox and scheduled Repo Watch history are
 separate, and the saved receipt is not a project-test result.
 
-The console restricts proxy access to the local browser and same-origin writes.
+The dev console validates the entire bearer-injecting Vite /api path prefix before proxy decoding, requiring loopback access and same-origin writes. Programmatic callers should use the authenticated FastAPI API directly. Inbox and ambiguous proxy paths also require a loopback control target.
 Existing token authentication also protects the new HTTP routes. This is not
 yet a multi-account authorization layer, raw conversation tree, automated
 agent launch or a general external action approval system. The latter must

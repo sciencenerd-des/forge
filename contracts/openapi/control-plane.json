@@ -1430,6 +1430,17 @@
               }
             ]
           },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
           "session_id": {
             "format": "uuid",
             "title": "Session Id",
@@ -1440,6 +1451,7 @@
               "pending",
               "approved",
               "denied",
+              "revoked",
               "expired",
               "complete"
             ],
@@ -1458,6 +1470,7 @@
           "created_at",
           "expires_at",
           "decided_at",
+          "revoked_at",
           "completed_at",
           "receipt"
         ],
@@ -2241,6 +2254,74 @@
           }
         ],
         "summary": "Decide",
+        "tags": [
+          "task inbox"
+        ]
+      }
+    },
+    "/inbox/sessions/{session_id}/tasks/{task_id}/revoke": {
+      "post": {
+        "operationId": "revoke_inbox_sessions__session_id__tasks__task_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke",
         "tags": [
           "task inbox"
         ]

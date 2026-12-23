@@ -61,10 +61,11 @@ export interface InboxTask {
   action: string
   checkout: string
   digest: string
-  state: 'pending' | 'approved' | 'denied' | 'expired' | 'complete'
+  state: 'pending' | 'approved' | 'denied' | 'revoked' | 'expired' | 'complete'
   created_at: string
   expires_at: string
   decided_at: string | null
+  revoked_at: string | null
   completed_at: string | null
   receipt: WatchReceipt | null
 }
@@ -242,6 +243,11 @@ export class ControlPlaneClient {
   decideInboxTask(sessionId: string, taskId: string, digest: string, approved: boolean): Promise<InboxTask> {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/decision`,
       { method: 'POST', body: JSON.stringify({ digest, approved }) })
+  }
+
+  revokeInboxTask(sessionId: string, taskId: string, digest: string): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/revoke`,
+      { method: 'POST', body: JSON.stringify({ digest }) })
   }
 
   runInboxTask(sessionId: string, taskId: string, digest: string): Promise<InboxTask> {

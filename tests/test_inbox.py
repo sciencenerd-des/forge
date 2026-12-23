@@ -165,3 +165,29 @@ def test_competing_decisions_and_task_creation_scope(setup_inbox):
     assert client.post(f"/inbox/sessions/{other}/tasks", headers=HEADERS,
                        json={"id": task["id"]}).status_code == 409
     assert len(client.get(url, headers=HEADERS).json()) == 1
+
+
+def test_revoke_is_terminal_and_competes_atomically_with_run(setup_inbox):
+    client, _, _ = setup_inbox
+    url, task = create_task(client)
+    action = url + "/" + task["id"]
+    scope = {"digest": task["digest"]}
+    assert client.post(action + "/decision", headers=HEADERS, json={**scope, "approved": True}).status_code == 200
+    revoked = client.post(action + "/revoke", headers=HEADERS, json=scope)
+    assert revoked.status_code == 200 and revoked.json()["state"] == "revoked"
+    assert revoked.json()["revoked_at"] and not revoked.json()["receipt"]
+    assert client.post(action + "/revoke", headers=HEADERS, json=scope).json() == revoked.json()
+    assert client.post(action + "/run", headers=HEADERS, json=scope).status_code == 409
+
+    url, task = create_task(client)
+    action = url + "/" + task["id"]
+    scope = {"digest": task["digest"]}
+    assert client.post(action + "/decision", headers=HEADERS, json={**scope, "approved": True}).status_code == 200
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(client.post, action + "/run", headers=HEADERS, json=scope)
+        b = pool.submit(client.post, action + "/revoke", headers=HEADERS, json=scope)
+        responses = [a.result(10), b.result(10)]
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    final = client.get(url, headers=HEADERS).json()[0]
+    assert final["state"] in {"complete", "revoked"}
+    assert bool(final["receipt"]) == (final["state"] == "complete")
