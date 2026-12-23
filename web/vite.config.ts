@@ -14,6 +14,20 @@ export default defineConfig({
     configureServer(server) {
       // Check the original peer before the proxy replaces Host and injects its bearer.
       server.middlewares.use((req, res, next) => {
+        const inbox = req.url?.startsWith('/api/inbox/')
+        if (inbox) {
+          const host = req.headers.host ?? ''
+          const target = new URL(controlUrl)
+          if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
+            || !localHost.test(host)
+            || (req.method !== 'GET' && !['http://'+host, 'https://'+host].includes(req.headers.origin ?? ''))
+            || (req.headers.origin !== undefined && !['http://'+host, 'https://'+host].includes(req.headers.origin))
+            || !['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
+            || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+            res.writeHead(403).end()
+            return
+          }
+        }
         if (!req.headers['x-forge-unsloth']) return next()
         const host = req.headers.host ?? ''
         const target = new URL(controlUrl)

@@ -128,3 +128,33 @@ are unchanged. These events are not a resumable transcript. A durable append-onl
 session tree with explicit parent links, real context-token telemetry and user
 branching remains a future milestone. The configured provider adapters pass the
 message list through; no live Muse chat-template acceptance has been run.
+
+
+## Session inbox milestone
+
+Tasks now has a session inbox that persists named, project-bound sessions and
+fixed read-only Git check requests in the existing control-plane database.
+Create a session, request a check, explicitly approve or deny it, and separately
+run the approved check. Reopen a saved session after reload/restart. Approval
+shows the registered canonical checkout, action, project, digest and expiry.
+The sole permitted action resolves HEAD at execution and reads its pinned root
+tree; it does not run PGE, a project test, a model or arbitrary shell, and it
+does not schedule background work.
+
+The existing authenticated installation is the single operator boundary (not
+multi-user accounts). The approval is tied to session/task/project/path/action,
+expires in 24 hours, and cannot be reused for a different action. The server
+checks the registered checkout again before running. Duplicate create requests
+with the same UUID return the existing item; decisions and execution use atomic
+compare-and-set state transitions. A check and its completed inbox receipt
+commit together. An interrupted transaction may repeat a read-only check on
+retry, but cannot leave a second committed receipt. The receipt's verdict
+remains separate from the task's completion: blocked/failed Git checks still
+produce an honest receipt. The inbox and scheduled Repo Watch history are
+separate, and the saved receipt is not a project-test result.
+
+The console restricts proxy access to the local browser and same-origin writes.
+Existing token authentication also protects the new HTTP routes. This is not
+yet a multi-account authorization layer, raw conversation tree, automated
+agent launch or a general external action approval system. The latter must
+wait for scoped PGE execution and permission enforcement.

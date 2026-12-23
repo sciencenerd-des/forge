@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import './App.css'
 import RepoWatch from './pages/RepoWatch'
+import TaskInbox from './pages/TaskInbox'
 import Settings from './pages/Settings'
 import {
   ControlPlaneClient,
@@ -171,7 +172,7 @@ function App() {
           </header>
 
           {view === 'Runs' && <RunsView liveRun={liveRun} runtimeSystem={runtimeSystem} progress={progress} workflow={workflow} events={filteredEvents} eventQuery={eventQuery} onEventQuery={setEventQuery} goalDraft={goalDraft} onGoalDraft={setGoalDraft} onStartRun={() => void startRun()} starting={starting} lastEvaluatorLine={lastEvaluatorLine} />}
-          {view === 'Tasks' && <RepoWatch client={client} projects={projects} />}
+          {view === 'Tasks' && <><TaskInbox client={client} projects={projects} /><RepoWatch client={client} projects={projects} /></>}
           {view === 'Projects' && <ProjectsView projects={projects} />}
           {view === 'Approvals' && <ApprovalsView approvals={approvals} onDecide={decide} />}
           {view === 'Config' && <ConfigView config={config} />}

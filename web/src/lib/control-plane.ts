@@ -47,6 +47,28 @@ export interface WatchReceipt {
   checks: Array<{ name: string; exit_code: number }>
 }
 
+export interface InboxSession {
+  id: string
+  project_id: string
+  title: string
+  created_at: string
+}
+
+export interface InboxTask {
+  id: string
+  session_id: string
+  project_id: string
+  action: string
+  checkout: string
+  digest: string
+  state: 'pending' | 'approved' | 'denied' | 'expired' | 'complete'
+  created_at: string
+  expires_at: string
+  decided_at: string | null
+  completed_at: string | null
+  receipt: WatchReceipt | null
+}
+
 export interface WatchSchedule {
   project_id: string
   enabled_since: string
@@ -199,6 +221,32 @@ export class ControlPlaneClient {
       method: 'POST',
       body: JSON.stringify({ actor: 'web-operator', approved, reason }),
     })
+  }
+
+  listInboxSessions(): Promise<InboxSession[]> {
+    return this.request('/inbox/sessions')
+  }
+
+  createInboxSession(id: string, projectId: string, title: string): Promise<InboxSession> {
+    return this.request('/inbox/sessions', { method: 'POST', body: JSON.stringify({ id, project_id: projectId, title }) })
+  }
+
+  listInboxTasks(sessionId: string): Promise<InboxTask[]> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`)
+  }
+
+  createInboxTask(sessionId: string, id: string): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id }) })
+  }
+
+  decideInboxTask(sessionId: string, taskId: string, digest: string, approved: boolean): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/decision`,
+      { method: 'POST', body: JSON.stringify({ digest, approved }) })
+  }
+
+  runInboxTask(sessionId: string, taskId: string, digest: string): Promise<InboxTask> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/run`,
+      { method: 'POST', body: JSON.stringify({ digest }) })
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {

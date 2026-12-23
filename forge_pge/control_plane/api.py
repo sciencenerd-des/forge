@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from forge_pge.forge_runtime.auth import load_or_create_control_token
 
 from .database import SessionLocal, create_schema
+from .inbox import router as inbox_router
 from .models import ApprovalRecord, RunEventRecord, RunRecord
 from .repo_watch_local import LocalRequest, LocalResult, inspect_local
 from .repo_watch_schedule import (
@@ -477,3 +478,5 @@ from .providers_api import router as providers_router
 
 app.include_router(providers_router)
 app.include_router(a2a_router)
+
+app.include_router(inbox_router, dependencies=[Depends(require_control_token)])
