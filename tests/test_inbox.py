@@ -336,9 +336,11 @@ def test_missing_image_cannot_make_an_unbound_approval(setup_inbox, monkeypatch)
     from pathlib import Path
     assert os.getuid() == 10001
     assert not Path("/var/run/docker.sock").exists()
-    assert Path("/proc/net/route").read_text().count("\n") == 1
+    assert len(Path("/proc/net/route").read_text().splitlines()) == 1
     Path("/workspace/ephemeral.txt").write_text("sandbox-only")
     assert not os.access("/etc", os.W_OK)
+    root = next(row.split() for row in Path("/proc/mounts").read_text().splitlines() if row.split()[1] == "/")
+    assert "ro" in root[3].split(",")
 """, 0, "passed"),
     ("def test_fixture(): assert 1 == 2\n", 1, "failed"),
     ("# no tests in this committed fixture\n", 5, "blocked"),
@@ -352,6 +354,7 @@ def test_real_docker_inbox(setup_inbox, monkeypatch, source, exit_code, status):
     image = pinned_sandbox.local_image()
     (repo / "tests").mkdir()
     test = repo / "tests" / "test_fixture.py"
+    compile(source, str(test), "exec")
     test.write_text(source)
 
     def commit():
@@ -392,7 +395,7 @@ def test_real_docker_inbox(setup_inbox, monkeypatch, source, exit_code, status):
     result = client.post(action + "/run", headers=HEADERS, json=payload)
     assert result.status_code == 200, result.text
     receipt = result.json()["receipt"]
-    assert receipt["status"] == status, receipt
+    assert receipt["status"] == status, (receipt, observed)
     assert receipt["commit"] == approved_commit and receipt["sandbox"]["image_id"] == image
     assert observed == [(exit_code, f"FORGE_PINNED_PYTEST_EXIT={exit_code}\n".encode())]
     assert client.post(action + "/run", headers=HEADERS, json=payload).json() == result.json()

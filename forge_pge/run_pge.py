@@ -292,15 +292,23 @@ def _append_distance_sample(manifest: dict, distance: float) -> tuple[list[float
     return trace, auc
 
 
+def _validate_run_selection(project_id: str, goal_id: str | None, run_id: str | None):
+    """A supplied lifecycle UUID is never permission to reinterpret its goal."""
+    current = load_run_state().get(project_id, {})
+    bound = current.get("goal_id")
+    if run_id:
+        if current.get("run_id") != run_id or bound != goal_id:
+            raise GoalBindingError("Run ID and goal ID must match the recorded launch")
+    elif bound and current.get("status") not in (
+        "completed", "failed", "blocked", "stopped", "abandoned"
+    ):
+        raise GoalBindingError("Existing explicit run is unresolved; recover it before resuming")
+
+
 @exclusive_project_runner
 def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
             run_id: str | None = None, *, goal_id: str | None = None):
-    if not run_id:
-        current = load_run_state().get(project_id, {})
-        if current.get("goal_id") and current.get("status") not in (
-            "completed", "failed", "blocked", "stopped", "abandoned"
-        ):
-            raise GoalBindingError("Existing explicit run is unresolved; recover it before resuming")
+    _validate_run_selection(project_id, goal_id, run_id)
     if goal_id and (goal_title or goal_desc):
         raise GoalBindingError("Use an existing goal ID or a title/description, not both")
     if goal_id:
@@ -574,6 +582,7 @@ def main() -> None:
         args.project = create_new_project(args.new_project)
     elif not args.project:
         args.project = resolve_default_project()
+    _validate_run_selection(args.project, args.goal_id, args.run_id)
     if args.goal_id and args.run_id:
         verify_bound_runner(args.project, args.goal_id, args.run_id)
     try:

@@ -336,3 +336,42 @@ def test_abandoned_claim_cannot_be_overwritten(tmp_path, monkeypatch):
     pge_launcher.save_run_state({"p": {"run_id": "r", "goal_id": "old", "status": "abandoned"}})
     assert not pge_launcher.update_run("p", "r", status="failed")
     assert not pge_launcher.increment_run_metric("p", "r", "token_cost", 1)
+
+def test_actual_runner_rejects_forged_legacy_or_cross_goal_run_args(tmp_path):
+    home = tmp_path / "home"
+    run_dir = home / "logs" / "pge_runs"
+    run_dir.mkdir(parents=True)
+    import json
+
+    run_id = str(uuid.uuid4())
+    manifest = run_dir / "runs.json"
+    original = json.dumps({"p": {"run_id": run_id, "project_id": "p", "goal_id": "bound",
+                                  "status": "running"}})
+    manifest.write_text(original)
+    from sqlalchemy import create_engine
+
+    from forge_pge.app.database import Base
+    url = f"sqlite:///{tmp_path / 'sentinel.db'}"
+    engine = create_engine(url)
+    for table in Base.metadata.tables.values():
+        table.indexes = {ix for ix in table.indexes if "tsvector" not in (ix.name or "")}
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    with sessions() as db:
+        db.add(ForgeProject(id="p", name="p"))
+        db.add_all([ForgeGoal(id="bound", project_id="p", title="bound", status="active"),
+                    ForgeGoal(id="different", project_id="p", title="different", status="active")])
+        db.commit()
+    env = {**os.environ, "FORGE_HOME": str(home), "DATABASE_URL": url}
+    cmd = [sys.executable, "-m", "forge_pge.run_pge", "--project", "p"]
+    for args in (["--run-id", run_id],
+                 ["--run-id", str(uuid.uuid4()), "--goal-id", "bound"],
+                 ["--run-id", run_id, "--goal-id", "different"]):
+        result = subprocess.run([*cmd, *args], env=env, capture_output=True, text=True, timeout=25)
+        assert result.returncode != 0
+        assert "Run ID and goal ID must match" in result.stderr
+        assert manifest.read_text() == original
+    with sessions() as db:
+        assert [(g.id, g.status) for g in db.query(ForgeGoal).order_by(ForgeGoal.id)] == [
+            ("bound", "active"), ("different", "active")]
+        assert db.query(ForgeTask).count() == 0
