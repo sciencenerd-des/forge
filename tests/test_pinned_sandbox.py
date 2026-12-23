@@ -50,6 +50,8 @@ def test_pinned_archive_and_fixed_runner_after_head_changes(repo, monkeypatch):
     assert "--read-only" in args and "--cap-drop=ALL" in args and "--user=10001:10001" in args
     assert "--memory=512m" in args and "--cpus=1" in args and "--pids-limit=64" in args
     assert "--log-driver=none" in args and "--entrypoint=/usr/bin/timeout" in args
+    assert any(a.startswith("--label=org.forge.inbox.task=") for a in args)
+    assert "--label=org.forge.inbox.scope=" + sandbox._scope_label(scope) in args
     assert not any(arg in {"-v", "--volume", "--mount", "--privileged"} for arg in args)
     assert sandbox.RUNNER in args and git(repo, "status", "--porcelain") == ""
 
@@ -63,6 +65,7 @@ def test_pinned_archive_and_fixed_runner_after_head_changes(repo, monkeypatch):
 def test_failed_empty_and_unverified_runner_results(repo, monkeypatch, code, marker, expected):
     monkeypatch.setattr(sandbox, "local_image", lambda: IMAGE)
     monkeypatch.setattr(sandbox, "docker_base", lambda: ["docker"])
+    monkeypatch.setattr(sandbox, "cleanup_owned_container", lambda *_: "unconfirmed")
     scope = sandbox.prepare_scope(str(repo))
     monkeypatch.setattr(sandbox, "_bounded_container", lambda *_: (code, marker))
     result = sandbox.run_pinned(str(repo), scope, str(uuid4()))
@@ -135,6 +138,7 @@ def test_inner_harness_with_trusted_synthetic_files(tmp_path, test_source, code)
 def test_expiring_claim_blocks_before_container_start(repo, monkeypatch):
     monkeypatch.setattr(sandbox, "local_image", lambda: IMAGE)
     monkeypatch.setattr(sandbox, "docker_base", lambda: ["docker"])
+    monkeypatch.setattr(sandbox, "cleanup_owned_container", lambda *_: "unconfirmed")
     scope = sandbox.prepare_scope(str(repo))
     monkeypatch.setattr(sandbox, "_bounded_container", lambda *_: pytest.fail("expired claim must not start"))
     result = sandbox.run_pinned(str(repo), scope, str(uuid4()), "2000-01-01T00:00:00+00:00")
@@ -147,3 +151,46 @@ def test_runner_revision_is_bound_to_approval(repo, monkeypatch):
     scope["runner_sha256"] = "0" * 64
     monkeypatch.setattr(sandbox, "_bounded_container", lambda *_: pytest.fail("changed runner must not launch"))
     assert sandbox.run_pinned(str(repo), scope, str(uuid4()))["status"] == "blocked"
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_cleanup_only_removes_exact_task_scope_image(matches, monkeypatch):
+    from types import SimpleNamespace
+    scope = {"image_id": IMAGE, "commit": "a" * 40}
+    task_id = str(uuid4())
+    key = task_id.replace("-", "")
+    observed = ("b" * 64) + " " + IMAGE + " " + key + " " + sandbox._scope_label(scope)
+    if not matches:
+        observed = observed.replace(IMAGE, "sha256:" + "c" * 64)
+    calls = []
+    def docker(args, **kwargs):
+        calls.append((args, kwargs))
+        assert kwargs["timeout"] == 5
+        return SimpleNamespace(returncode=0, stdout=observed)
+    monkeypatch.setattr(sandbox, "docker_base", lambda: ["docker", "--host", "unix:///fixture"])
+    monkeypatch.setattr(sandbox.subprocess, "run", docker)
+    result = sandbox.cleanup_owned_container(scope, task_id)
+    if matches:
+        assert result == "removed" and calls[1][0][-3:] == ["rm", "-f", "b" * 64]
+    else:
+        assert result == "unconfirmed" and len(calls) == 1
+
+
+def test_isolated_runner_documents_repo_root_import_limitation(tmp_path):
+    import sys
+    root = tmp_path / "fixture"
+    root.mkdir()
+    files = {"fixture_pkg/__init__.py": b"VALUE=3\n",
+             "tests/test_fixture.py": b"from fixture_pkg import VALUE\ndef test_fixture(): assert VALUE == 3\n"}
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, content in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+    script = sandbox.RUNNER.replace('pathlib.Path("/workspace")', f"pathlib.Path({str(root)!r})")
+    script = script.replace('"/usr/bin/python3"', repr(sys.executable))
+    out = subprocess.run([sys.executable, "-I", "-B", "-c", script], input=buffer.getvalue(),
+                         cwd=root, capture_output=True, timeout=15, check=False)
+    assert out.returncode == 2
+    assert out.stdout == b"FORGE_PINNED_PYTEST_EXIT=2\n"

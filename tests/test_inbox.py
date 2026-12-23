@@ -28,6 +28,7 @@ def setup_inbox(tmp_path, monkeypatch):
     monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
     monkeypatch.setattr(inbox, "project_checkout", lambda project: str(repo) if project == "fixture" else None)
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "fixture-inbox-token")
+    monkeypatch.setattr(inbox, "cleanup_owned_container", lambda *_: "unconfirmed")
     yield TestClient(app), engine, repo
     engine.dispose()
 
@@ -277,6 +278,7 @@ def test_expired_claim_recovery_never_executes_again(setup_inbox, monkeypatch):
     assert client.post(action + "/run", headers=HEADERS, json=scope).json()["state"] == "checking"
     recovered = client.post(action + "/recover", headers=HEADERS, json=scope).json()
     assert recovered["receipt"]["status"] == "blocked" and recovered["receipt"]["checks"] == []
+    assert recovered["receipt"]["cleanup"] == "unconfirmed"
     assert client.post(action + "/run", headers=HEADERS, json=scope).json() == recovered
     assert client.post(action + "/recover", headers=HEADERS, json=scope).json() == recovered
     reopened.dispose()

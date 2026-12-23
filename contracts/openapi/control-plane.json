@@ -772,6 +772,22 @@
             "title": "Checks",
             "type": "array"
           },
+          "cleanup": {
+            "anyOf": [
+              {
+                "enum": [
+                  "removed",
+                  "unconfirmed",
+                  "not_attempted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup"
+          },
           "commit": {
             "anyOf": [
               {

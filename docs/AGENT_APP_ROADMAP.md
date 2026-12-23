@@ -181,7 +181,7 @@ image never silently substitutes new inputs. If a process disappears after
 claim, the operator can resolve the expired claim to an honest blocked
 receipt after 120 seconds; the original task is never automatically rerun.
 An interrupted claim does not prove whether a container started or tests ran.
-A fresh task and fresh approval are needed for another attempt.
+A fresh task and fresh approval are needed for another attempt. On runner failure or explicit expired-claim recovery, bounded best-effort cleanup inspects the exact task name, image and task/scope labels and removes only the matching immutable container ID. `removed` means that exact container was removed; `unconfirmed` includes unavailable daemon, missing/mismatched container or cleanup failure. The watchdog begins only when the container starts; delayed daemon work after an interrupted client cannot be ruled out, and Forge never claims that an unknown attempt is certainly stopped.
 
 The fixed command is `/usr/bin/python3 -I -B -m pytest -q -c /dev/null -p
 no:cacheprovider tests`, in a new non-root container using an already-present
@@ -195,7 +195,7 @@ wait/output. The test subprocess has a scrubbed environment and suppresses
 test logs. Only the fixed wrapper's exit evidence is persisted: 0 passed,
 1 failed; missing tests, timeout, runner errors or unexpected output are
 blocked, not passed. This records process evidence, not an independent
-verification of adversarial or weak project tests. The locally tagged image
+verification of adversarial or weak project tests. Repository-supplied tests and conftest hooks can deliberately force exit 0, falsify outcomes, or manipulate collection; the receipt attests only to wrapper-observed subprocess status, not code quality or guaranteed genuine test execution. The isolated interpreter deliberately does not automatically add arbitrary repository-root packages to its module search path; projects requiring installation or custom pytest configuration may not pass this initial fixed command. The locally tagged image
 must be a trusted operator-built Forge sandbox.
 
 This is an actual bounded repository test action, not a full PGE coding run.

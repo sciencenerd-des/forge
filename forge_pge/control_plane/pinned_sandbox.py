@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import selectors
@@ -188,9 +189,41 @@ def prepare_scope(checkout: str) -> dict[str, Any]:
             "limits": dict(LIMITS)}
 
 
-def blocked(scope: dict, reason: str) -> dict:
+def blocked(scope: dict, reason: str, cleanup: str = "not_attempted") -> dict:
     return {"status": "blocked", "reason": reason, "commit": scope["commit"], "checks": [],
-            "sandbox": scope}
+            "sandbox": scope, "cleanup": cleanup}
+
+
+def _scope_label(scope: dict) -> str:
+    return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def cleanup_owned_container(scope: dict, task_id: str) -> str:
+    """Best effort only: never remove a reused name or unverified container."""
+    base = docker_base()
+    if base is None or not IMAGE_ID.fullmatch(str(scope.get("image_id", ""))):
+        return "unconfirmed"
+    try:
+        key = UUID(task_id).hex
+        name = "forge-pinned-test-" + key
+        label = _scope_label(scope)
+        fmt = '{{.Id}} {{.Image}} {{index .Config.Labels "org.forge.inbox.task"}} {{index .Config.Labels "org.forge.inbox.scope"}}'
+        observed = subprocess.run([*base, "container", "inspect", "--format=" + fmt, name],
+                                  env=_docker_env(), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  text=True, timeout=5, check=False)
+        values = observed.stdout.strip().split()
+        if (observed.returncode or len(values) != 4 or not re.fullmatch(r"[0-9a-f]{64}", values[0])
+                or values[1:] != [scope["image_id"], key, label]):
+            return "unconfirmed"
+        removed = subprocess.run([*base, "container", "rm", "-f", values[0]],
+                                 env=_docker_env(), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 timeout=5, check=False)
+        return "removed" if removed.returncode == 0 else "unconfirmed"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "unconfirmed"
+
 
 
 def _bounded_container(args: list[str], archive: bytes) -> tuple[int, bytes]:
@@ -261,8 +294,10 @@ def run_pinned(checkout: str, scope: dict, task_id: str, claim_deadline: str | N
     base = docker_base()
     if not base:
         return blocked(scope, "Local Docker unavailable")
-    name = "forge-pinned-test-" + UUID(task_id).hex
-    args = [*base, "run", "--name", name, "--rm", "--pull=never", "--network=none",
+    key = UUID(task_id).hex
+    name = "forge-pinned-test-" + key
+    args = [*base, "run", "--name", name,
+            "--label=org.forge.inbox.task=" + key, "--label=org.forge.inbox.scope=" + _scope_label(scope), "--rm", "--pull=never", "--network=none",
             "--log-driver=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
             "--pids-limit=64", "--ulimit=nofile=256:256", "--memory=512m", "--memory-swap=512m", "--cpus=1",
             "--user=10001:10001", "--tmpfs=/workspace:rw,nosuid,nodev,noexec,size=64m,mode=1777",
@@ -277,10 +312,12 @@ def run_pinned(checkout: str, scope: dict, task_id: str, claim_deadline: str | N
     except (OSError, subprocess.TimeoutExpired, ScopeUnavailable):
         # A trusted in-container watchdog also enforces the run deadline if
         # this client is interrupted. Never relaunch a claimed task.
-        return blocked(scope, "Local container did not produce bounded test evidence")
+        return blocked(scope, "Local container did not produce bounded test evidence",
+                       cleanup_owned_container(scope, task_id))
     expected = ("FORGE_PINNED_PYTEST_EXIT=" + str(code)).encode()
     if code not in (0, 1) or output.strip() != expected:
-        return blocked(scope, "Pytest did not complete with passing/failing test evidence")
+        return blocked(scope, "Pytest did not complete with passing/failing test evidence",
+                       cleanup_owned_container(scope, task_id))
     return {"status": "passed" if code == 0 else "failed", "reason": None,
             "commit": scope["commit"], "checks": [{"name": COMMAND, "exit_code": code}],
             "sandbox": scope}

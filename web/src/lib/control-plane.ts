@@ -78,7 +78,7 @@ export interface InboxTask {
   decided_at: string | null
   revoked_at: string | null
   completed_at: string | null
-  receipt: (WatchReceipt & { sandbox?: SandboxScope | null }) | null
+  receipt: (WatchReceipt & { sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
   sandbox: SandboxScope | null
   claimed_at: string | null
   recover_after: string | null

@@ -20,7 +20,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from .database import Base, SessionLocal
-from .pinned_sandbox import TEST_ACTION, ScopeUnavailable, blocked, prepare_scope, run_pinned
+from .pinned_sandbox import (
+    TEST_ACTION,
+    ScopeUnavailable,
+    blocked,
+    cleanup_owned_container,
+    prepare_scope,
+    run_pinned,
+)
 from .repo_watch import check_checkout
 from .repo_watch_schedule import project_checkout
 
@@ -122,6 +129,7 @@ class ReceiptOut(BaseModel):
     commit: str | None
     checks: list[CheckOut]
     sandbox: SandboxScopeOut | None = None
+    cleanup: Literal["removed", "unconfirmed", "not_attempted"] | None = None
 
 
 class TaskOut(BaseModel):
@@ -336,8 +344,8 @@ def run(session_id: UUID, task_id: UUID, body: ScopeInput,
         return task_public(row)
     if row.state != "approved" or row.expires_at <= now():
         raise HTTPException(409, "A current action-specific approval is required")
-    # Revalidate the registered path at execution. The action explicitly pins
-    # the HEAD observed at run time, not the commit at approval time.
+    # Revalidate the registered path. Repo Watch resolves current HEAD; a
+    # sandbox task must retain the commit and archive pinned at request.
     if checkout_for(row.project_id) != row.checkout:
         raise HTTPException(409, "Registered checkout changed; create a new task")
     # Hold the write transaction across the bounded read-only check. Competing
@@ -380,7 +388,8 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str) -> dict:
     try:
         result = run_pinned(checkout, scope, task_id, deadline)
     except Exception:
-        result = blocked(scope, "Sandbox runner failed without verified evidence")
+        result = blocked(scope, "Sandbox runner failed without verified evidence",
+                         cleanup_owned_container(scope, task_id))
     receipt = {"id": task_id, "project_id": row.project_id, "created_at": now(), **result}
     saved = db.execute(update(InboxTask).where(
         InboxTask.id == task_id, InboxTask.state == "checking", InboxTask.digest == row.digest,
@@ -406,7 +415,8 @@ def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
             or row.sandbox_job.recover_after > now()):
         raise HTTPException(409, "No expired sandbox claim to recover")
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
-               **blocked(row.sandbox_job.scope, "Interrupted claim: execution outcome unknown; never automatically rerun")}
+               **blocked(row.sandbox_job.scope, "Interrupted claim: execution outcome unknown; never automatically rerun",
+                         cleanup_owned_container(row.sandbox_job.scope, row.id))}
     saved = db.execute(update(InboxTask).where(
         InboxTask.id == row.id, InboxTask.state == "checking", InboxTask.digest == body.digest,
     ).values(state="complete", receipt=receipt, completed_at=now()).execution_options(synchronize_session=False))

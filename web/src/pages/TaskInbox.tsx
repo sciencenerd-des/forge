@@ -165,6 +165,7 @@ export default function TaskInbox({ client, projects }: { client: ControlPlaneCl
           <p className="font-semibold">Receipt: {task.receipt.status}</p>
           <p className="font-mono text-xs break-all">Commit: {task.receipt.commit ?? 'unavailable'}</p>
           {task.receipt.reason && <p>{task.receipt.reason}</p>}
+          {task.receipt.cleanup && <p>Container cleanup: {task.receipt.cleanup}. Removal is best effort; no automatic rerun.</p>}
           <ul>{task.receipt.checks.map(check => <li key={check.name}>{check.name}: exit {check.exit_code}</li>)}</ul>
           <p className="text-xs text-slate-400">Receipt ID: {task.receipt.id} · {new Date(task.receipt.created_at).toLocaleString()}</p>
           <p className="text-xs text-slate-400">{task.sandbox ? "Test process receipt only; not independent PGE verification." : "Git metadata only; no project tests were run."}</p>
