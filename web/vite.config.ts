@@ -18,6 +18,9 @@ try {
   isLocalControlTarget = false
 }
 
+const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
+const codeRoute = new RegExp('^/api/inbox/sessions/' + uuid + '/tasks/' + uuid + '/code$')
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
     name: 'local-receipt-boundary',
@@ -48,7 +51,8 @@ export default defineConfig({
         }
         if (!Object.hasOwn(req.headers, 'x-forge-unsloth')) return next()
         const host = req.headers.host ?? ''
-        if (req.url !== '/api/repo-watch/local-model' || req.method !== 'POST'
+        if ((req.url !== '/api/repo-watch/local-model' && !codeRoute.test(req.url ?? ''))
+          || req.headersDistinct['x-forge-unsloth']?.length !== 1 || req.method !== 'POST'
           || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
           || !localHost.test(host) || !['http://'+host, 'https://'+host].includes(req.headers.origin ?? '')
           || !isLocalControlTarget) {

@@ -95,7 +95,7 @@ export function Facts({ rows }: { rows: Record<string, ReactNode> }) {
 export function Receipt({
   row,
 }: {
-  row: WatchReceipt & Pick<NonNullable<InboxTask['receipt']>, 'cleanup' | 'sandbox'>
+  row: WatchReceipt & Pick<NonNullable<InboxTask['receipt']>, 'cleanup' | 'sandbox' | 'review'>
 }) {
   return (
     <section className="receipt stack" aria-label="Check receipt">
@@ -104,9 +104,13 @@ export function Receipt({
         <Status value={row.status} />
       </div>
       <p>
-        {row.sandbox
-          ? 'Test process evidence only. Independent PGE verification is separate.'
-          : 'Git metadata only. No project tests were run.'}
+        {row.sandbox?.coding
+          ? row.review
+            ? 'Review the patch and the recorded test results. Nothing was applied.'
+            : 'Forge could not confirm a tested candidate for review.'
+          : row.sandbox
+            ? 'Test process evidence only. Independent PGE verification is separate.'
+            : 'Git metadata only. No project tests were run.'}
       </p>
       {row.reason && <p className="notice">{row.reason}</p>}
       {row.checks.map((check) => (
@@ -115,6 +119,26 @@ export function Receipt({
           <Status value={'exit ' + check.exit_code} />
         </div>
       ))}
+      {row.review && (
+        <div className="stack">
+          <h3>Review patch · {row.sandbox?.coding?.target}</h3>
+          <pre tabIndex={0} aria-label="Review-only patch">
+            {row.review.patch}
+          </pre>
+          <details>
+            <summary>Candidate evidence</summary>
+            <Facts
+              rows={{
+                'Typed tools': row.review.tools.join(' → '),
+                'Input tokens per turn': row.review.input_tokens.join(' · '),
+                'Patch SHA-256': row.review.patch_sha256,
+                'Candidate SHA-256': row.review.candidate_sha256,
+                'Test container': row.review.container_id,
+              }}
+            />
+          </details>
+        </div>
+      )}
       <Facts
         rows={{
           Commit: row.commit,

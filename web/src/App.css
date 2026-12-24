@@ -263,6 +263,7 @@ main.stack {
   border-radius: 5px;
 }
 .choices {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 13px;
 }
 .choices label {
@@ -515,6 +516,11 @@ dt {
   }
   .item time {
     display: none;
+  }
+}
+@media (max-width: 940px) {
+  .choices {
+    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 820px) {

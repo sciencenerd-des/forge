@@ -118,3 +118,21 @@ jobs:
         run: |
           pytest -q -s tests/test_inbox.py -k real_docker_inbox
           pytest -q -s tests/test_review_artifact.py -k real_docker_review
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Browser through the approved Snake coding goal
+        env:
+          FORGE_CODING_BROWSER: "1"
+          FORGE_REAL_DOCKER_TESTS: "1"
+          FORGE_UI_SCREENSHOTS: ../browser-evidence
+        run: |
+          npm --prefix web ci
+          pytest -q -s tests/test_inbox.py -k coding_browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-snake-browser
+          path: browser-evidence/

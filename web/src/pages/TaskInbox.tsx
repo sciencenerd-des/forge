@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ChevronRight, FlaskConical, FolderGit2, GitBranch, ShieldCheck } from 'lucide-react'
+import {
+  ArrowRight,
+  ChevronRight,
+  CodeXml,
+  FlaskConical,
+  FolderGit2,
+  GitBranch,
+  ShieldCheck,
+} from 'lucide-react'
 import type { InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
 import {
   api,
+  codingAction,
   date,
   gitAction,
   goalUrl,
@@ -24,6 +33,7 @@ const actions = [
     icon: GitBranch,
   },
   { id: testAction, name: 'Pinned pytest', note: 'Test a commit offline in Docker', icon: FlaskConical },
+  { id: codingAction, name: 'Python coding', note: 'Propose a patch and test it', icon: CodeXml },
 ] as const
 
 interface Props {
@@ -49,6 +59,14 @@ export default function Goals({
   const [project, setProject] = useState(initialProject)
   const [title, setTitle] = useState('')
   const [action, setAction] = useState<InboxAction>(gitAction)
+  const [model, setModel] = useState('')
+  const [modulePath, setModulePath] = useState('')
+  const [effort, setEffort] = useState('low')
+  const muse = /^unsloth\/Muse-Glimmer-1\.5-30B-GGUF(:|$)/.test(model.trim())
+  const options =
+    action === codingAction
+      ? { model: model.trim(), target: modulePath.trim(), reasoning: muse ? effort : null }
+      : undefined
   const [saved, setSaved] = useState<Goal>()
   const operation = useOperation()
   const request = useRef<{ key: string; id: string } | undefined>(undefined)
@@ -79,9 +97,9 @@ export default function Goals({
       }
       try {
         if (!draftOnly) {
-          const key = session.id + action
+          const key = JSON.stringify([session.id, action, options])
           if (taskRequest.current?.key !== key) taskRequest.current = { key, id: crypto.randomUUID() }
-          await api.createInboxTask(session.id, taskRequest.current.id, action)
+          await api.createInboxTask(session.id, taskRequest.current.id, action, options)
           taskRequest.current = undefined
         }
       } finally {
@@ -148,6 +166,55 @@ export default function Goals({
           </label>
         ))}
       </fieldset>
+      {options && (
+        <div className="stack">
+          <p>
+            Use a small synthetic project with one editable module, optional SPEC.md, and committed
+            tests/test_*.py. The model can create the module if it is missing.
+          </p>
+          <label>
+            Editable Python file
+            <input
+              value={modulePath}
+              required
+              maxLength={43}
+              placeholder="example.py"
+              disabled={operation.busy}
+              onChange={(e) => setModulePath(e.target.value)}
+            />
+          </label>
+          <label>
+            Loaded Unsloth model ID
+            <input
+              value={model}
+              required
+              maxLength={512}
+              autoComplete="off"
+              placeholder="Exact model ID from Local model"
+              disabled={operation.busy}
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </label>
+          {muse && (
+            <label>
+              Reasoning effort
+              <select
+                value={effort}
+                onChange={(e) => setEffort(e.target.value)}
+                disabled={operation.busy}
+              >
+                {['low', 'medium', 'high', 'xhigh'].map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <p>
+            Requires local Docker and a loaded model with exact token counts.{' '}
+            <a href="#watch/model">Check local model</a>
+          </p>
+        </div>
+      )}
       <div className="spread controls">
         {goal ? (
           <span className="row">
@@ -178,7 +245,10 @@ export default function Goals({
               Save draft
             </button>
           )}
-          <button className="primary" disabled={blocked}>
+          <button
+            className="primary"
+            disabled={blocked || (!!options && (!options.model || !options.target))}
+          >
             {operation.busy ? 'Saving…' : 'Review scope'} <ArrowRight />
           </button>
         </div>
@@ -229,14 +299,15 @@ export default function Goals({
       <header className="hero">
         <div>
           <h1>What’s your goal?</h1>
-          <p>Choose a local check. You’ll review its scope and approve it before it runs.</p>
+          <p>Choose a task. You’ll review its scope and approve it before it runs.</p>
         </div>
         <Workflow />
       </header>
       {composer}
       <p className="hint">
         <ShieldCheck size={16} />
-        Goals organize checks. General coding and diff export aren’t available here.
+        Python coding is single-file and review-only. General coding and diff export aren’t available
+        here.
       </p>
       <section className="stack saved">
         <div className="spread">
@@ -249,7 +320,15 @@ export default function Goals({
             return (
               <a href={goalUrl(g.id)} key={g.id} className="item">
                 <span className={'tile ' + (task?.sandbox ? 'blue' : '')}>
-                  {task?.sandbox ? <FlaskConical /> : task ? <GitBranch /> : <FolderGit2 />}
+                  {task?.sandbox?.coding ? (
+                    <CodeXml />
+                  ) : task?.sandbox ? (
+                    <FlaskConical />
+                  ) : task ? (
+                    <GitBranch />
+                  ) : (
+                    <FolderGit2 />
+                  )}
                 </span>
                 <div className="grow">
                   <strong>{g.title}</strong>
@@ -302,14 +381,26 @@ export function Task({
   const { busy, error, perform } = useOperation()
   const [pending, setPending] = useState<Transition>()
   const { session_id, id, digest, sandbox, state, receipt } = task
+  const coding = sandbox?.coding
+  const secret = useRef<HTMLInputElement>(null)
+  const cancellation = useOperation()
   const supported =
-    ((task.action === gitAction && !sandbox) || (task.action === testAction && !!sandbox)) &&
+    ((task.action === gitAction && !sandbox) ||
+      (task.action === testAction && !!sandbox && !coding) ||
+      (task.action === codingAction && coding?.run_id === id && coding.goal_id === session_id)) &&
     (!receipt || !!receipt.sandbox === !!sandbox)
   const active = state === 'pending' || state === 'approved'
   function change(action: Transition) {
     setPending(action)
     void perform(async () => {
-      if (action === 'run') await api.runInboxTask(session_id, id, digest)
+      if (action === 'run' && coding) {
+        const key = secret.current?.value ?? ''
+        if (!key) {
+          throw new Error('Enter the local key for this launch.')
+        }
+        if (secret.current) secret.current.value = ''
+        await api.runCoding(session_id, id, digest, key)
+      } else if (action === 'run') await api.runInboxTask(session_id, id, digest)
       else if (action === 'revoke') await api.revokeInboxTask(session_id, id, digest)
       else if (action === 'recover') await api.recoverInboxTask(session_id, id, digest)
       else await api.decideInboxTask(session_id, id, digest, action === 'approve')
@@ -318,6 +409,19 @@ export function Task({
   const scope = (
     <Facts
       rows={{
+        ...(coding
+          ? {
+              Goal: coding.goal,
+              'Only editable file': coding.target,
+              'Local model': coding.model,
+              Reasoning: coding.reasoning ?? 'Model default',
+              Endpoint: coding.endpoint,
+              'Candidate runner SHA-256': coding.candidate_runner_sha256,
+              'Prompt SHA-256': coding.prompt_sha256,
+              'Goal ID': coding.goal_id,
+              'Run ID': coding.run_id,
+            }
+          : {}),
         Checkout: task.checkout,
         ...(sandbox
           ? {
@@ -345,7 +449,7 @@ export function Task({
     <article id={'task-' + id} tabIndex={-1} className="task panel stack" aria-label={taskName(task)}>
       <div className="spread">
         <h2 className="row">
-          {sandbox ? <FlaskConical /> : <GitBranch />}
+          {coding ? <CodeXml /> : sandbox ? <FlaskConical /> : <GitBranch />}
           {taskName(task)}
         </h2>
         <span aria-live="polite">
@@ -360,9 +464,11 @@ export function Task({
         <>
           {active && (
             <p>
-              {sandbox
-                ? 'One offline Docker run of committed code. No network, host mounts or export.'
-                : 'Resolve HEAD at execution and read its root tree once. No file changes, tests or model calls.'}
+              {coding
+                ? 'The local model can read the committed exercise and change one Python module. Forge runs up to two offline test attempts. The resulting patch is for review.'
+                : sandbox
+                  ? 'One offline Docker run of committed code. No network, host mounts or export.'
+                  : 'Resolve HEAD at execution and read its root tree once. No file changes, tests or model calls.'}
             </p>
           )}
           {receipt && <Receipt row={receipt} />}
@@ -383,6 +489,18 @@ export function Task({
               blocked result.
             </p>
           )}
+          {state === 'approved' && coding && (
+            <label>
+              Unsloth key for this run
+              <input
+                ref={secret}
+                type="password"
+                autoComplete="off"
+                maxLength={512}
+                disabled={busy || disabled}
+              />
+            </label>
+          )}
           <div className="row">
             {state === 'pending' && (
               <>
@@ -391,7 +509,7 @@ export function Task({
                   disabled={busy || disabled}
                   onClick={() => change('approve')}
                 >
-                  Approve {sandbox ? 'pinned test' : 'Git check'}
+                  Approve {coding ? 'Python coding' : sandbox ? 'pinned test' : 'Git check'}
                 </button>
                 <button disabled={busy || disabled} onClick={() => change('deny')}>
                   Deny
@@ -401,12 +519,24 @@ export function Task({
             {state === 'approved' && (
               <>
                 <button className="primary" disabled={busy || disabled} onClick={() => change('run')}>
-                  Run approved {sandbox ? 'test' : 'check'}
+                  Run approved {coding ? 'coding task' : sandbox ? 'test' : 'check'}
                 </button>
                 <button disabled={busy || disabled} onClick={() => change('revoke')}>
                   Revoke approval
                 </button>
               </>
+            )}
+            {state === 'checking' && coding && !task.recoverable && (
+              <button
+                disabled={cancellation.busy || disabled}
+                onClick={() =>
+                  void cancellation.perform(async () => {
+                    await api.cancelCoding(session_id, id, digest)
+                  }, refresh)
+                }
+              >
+                Cancel run
+              </button>
             )}
             {state === 'checking' && task.recover_after && (
               <button disabled={busy || disabled || !task.recoverable} onClick={() => change('recover')}>
@@ -419,7 +549,7 @@ export function Task({
               {pending === 'run' ? 'Run requested. Waiting for saved receipt…' : 'Updating task…'}
             </p>
           )}
-          <Alert>{error}</Alert>
+          <Alert>{error || cancellation.error}</Alert>
         </>
       )}
     </article>

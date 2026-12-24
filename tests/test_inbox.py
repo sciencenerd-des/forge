@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -404,3 +405,274 @@ def test_real_docker_inbox(setup_inbox, monkeypatch, source, exit_code, status):
     assert subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True) == ""
     assert not (repo / "ephemeral.txt").exists()
     print(f"Verified real Docker {status}: commit={approved_commit}, image={image}, exit={exit_code}")
+
+
+# Deterministic local HTTP provider. The edit fixture is handwritten for tests.
+SNAKE = Path(__file__).parent / "fixtures" / "snake"
+GOAL = "Build a Python Snake game with movement, food, growth, collisions, restart and score."
+MODEL = "fixture/Snake"
+KEY = "synthetic-coding-fixture-key"
+CODING_HEADERS = {**HEADERS, "X-Forge-Unsloth": KEY}
+
+
+def snake_checkout(repo):
+    (repo / "tests").mkdir()
+    (repo / "SPEC.md").write_text("Create snake.py with tkinter only in main(). "
+        "Expose Game(), body, food, score, over, step(direction=None), restart(). "
+        "Grid 20x20, head at (10,10) moving right. Eating adds one point.")
+    (repo / "tests/test_game.py").write_bytes((SNAKE / "game_tests.txt").read_bytes())
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-m", "synthetic Snake exercise"], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def model_wire(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from forge_pge.forge_runtime import local_provider
+
+    state = dict(mode="", used=[], requests=[], entered=Event(), release=Event())
+    fixture = (SNAKE / "first_candidate.txt").read_text()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send_json(self, data):
+            raw = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            try:
+                self.wfile.write(raw)
+            except BrokenPipeError:
+                pass
+
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            assert self.headers["Authorization"] == "Bearer " + KEY
+            state["requests"].append(self.path)
+            self.send_json({"data": [{"id": MODEL, "loaded": state["mode"] != "unloaded"}]})
+
+        def do_POST(self):
+            assert self.headers["Authorization"] == "Bearer " + KEY
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            assert KEY.encode() not in raw
+            req = json.loads(raw)
+            assert req["model"] == MODEL and req["enable_tools"] is False
+            state["requests"].append(self.path)
+            mode = state["mode"]
+            if self.path == "/v1/chat/count_tokens":
+                assert req["reserve_output_tokens"] == req["max_tokens"]
+                self.send_json({"model": MODEL, "input_tokens": 256,
+                                "context_length": 1024 if mode == "budget" else 16384})
+                return
+            assert self.path == "/v1/chat/completions"
+            messages = req["messages"]
+            assert json.loads(messages[1]["content"]) == {"goal": GOAL, "target": "snake.py"}
+            step = len(state["used"])
+            actions = [
+                ("plan", {"summary": "Inspect specification, create Snake, run tests and repair."}),
+                ("list_files", {}),
+                ("grep", {"pattern": "step("}),
+                ("read_file", {"path": "SPEC.md"}),
+                ("write_file", {"path": "snake.py", "content": fixture}),
+                ("run_tests", {}),
+                ("read_file", {"path": "snake.py"}),
+                ("edit_file", {"path": "snake.py", "old_string": "self.score += 2",
+                               "new_string": "self.score += 1"}),
+                ("run_tests", {}),
+            ]
+            if step == 0 and mode == "wait":
+                state["entered"].set()
+                state["release"].wait(8)
+            if step == 6:
+                assert json.loads(messages[-1]["content"])["result"]["pytest_exit"] == 1
+            if step == 7:
+                assert json.loads(messages[-1]["content"])["result"] == fixture
+            name, args = actions[step]
+            if step == 3 and mode == "traversal":
+                args["path"] = "../SPEC.md"
+            if step == 1 and mode == "shell":
+                name, args = "run_command", {"command": "disallowed"}
+            if step == 4 and mode == "test-write":
+                args["path"] = "tests/test_game.py"
+            if step == 4 and mode == "echo":
+                args["content"] += KEY
+            state["used"].append(name)
+            self.send_json({"model": "wrong" if mode == "wrong" else MODEL, "choices": [
+                {"finish_reason": "stop", "message": {"content": json.dumps({"name": name, "arguments": args})}}]})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        monkeypatch.setattr(local_provider, "PORT", server.server_port)
+        monkeypatch.setattr(local_provider, "BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+        thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        try:
+            yield state
+        finally:
+            state["release"].set()
+            server.shutdown()
+            thread.join(2)
+
+
+def snake_task(repo, *, approve=True):
+    snake_checkout(repo)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 42000))
+    sid = str(uuid4())
+    assert client.post("/inbox/sessions", headers=HEADERS, json={
+        "id": sid, "title": GOAL, "project_id": "fixture"}).is_success
+    tasks = f"/inbox/sessions/{sid}/tasks"
+    options = {"id": str(uuid4()), "action": inbox.coding.ACTION, "model": MODEL, "target": "snake.py"}
+    response = client.post(tasks, headers=HEADERS, json=options)
+    assert response.is_success, response.text
+    task = response.json()
+    assert task["sandbox"]["coding"]["goal"] == GOAL
+    assert client.post(tasks, headers=HEADERS, json={**options, "model": "changed"}).status_code == 409
+    endpoint = tasks + "/" + task["id"]
+    body = {"digest": task["digest"]}
+    if approve:
+        assert client.post(endpoint + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    return client, endpoint, body
+
+
+@pytest.fixture
+def offline_coding(setup_inbox, monkeypatch, model_wire):
+    monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
+    monkeypatch.setattr(inbox.coding.review, "run_review_tests", lambda *_: pytest.fail("unexpected Docker"))
+    return setup_inbox[2]
+
+
+@pytest.mark.parametrize("mode", ["budget", "unloaded", "wrong", "traversal", "shell", "test-write", "echo"])
+def test_coding_rejects_unapproved_model_behavior(offline_coding, model_wire, mode):
+    client, endpoint, body = snake_task(offline_coding)
+    model_wire["mode"] = mode
+    result = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
+    assert result.is_success, result.text
+    receipt = result.json()["receipt"]
+    assert receipt["status"] == "blocked" and not receipt.get("review")
+    assert KEY not in result.text
+    if mode in {"budget", "unloaded"}:
+        assert not model_wire["used"]
+    calls = model_wire["requests"].copy()
+    assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json() == result.json()
+    assert model_wire["requests"] == calls
+
+
+def test_coding_approval_route_and_project_binding(offline_coding, model_wire):
+    client, endpoint, body = snake_task(offline_coding, approve=False)
+    assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).status_code == 409
+    assert client.post(endpoint + "/code", headers=HEADERS, json=body).status_code == 400
+    assert client.post(endpoint + "/code", headers={**CODING_HEADERS, "Origin": "https://foreign.invalid"},
+                       json=body).status_code == 403
+    assert client.post(endpoint + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    assert client.post(endpoint + "/run", headers=HEADERS, json=body).status_code == 409
+    other = "/inbox/sessions/" + str(uuid4()) + "/tasks/" + endpoint.split("/")[-1]
+    assert client.post(other + "/code", headers=CODING_HEADERS, json=body).status_code == 404
+    with inbox.SessionLocal() as db:
+        goal = db.get(inbox.InboxSession, endpoint.split("/")[3])
+        goal.project_id = "foreign"
+        db.commit()
+    assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).status_code == 409
+    assert not model_wire["requests"]
+
+
+@pytest.mark.parametrize("operation", ["cancel", "recover"])
+def test_coding_interrupt_never_replays(offline_coding, model_wire, operation):
+    client, endpoint, body = snake_task(offline_coding)
+    model_wire["mode"] = "wait"
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        running = executor.submit(client.post, endpoint + "/code", headers=CODING_HEADERS, json=body)
+        assert model_wire["entered"].wait(5)
+        assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json()["state"] == "checking"
+        assert client.post(endpoint + "/recover", headers=HEADERS, json=body).status_code == 409
+        if operation == "recover":
+            with inbox.SessionLocal() as db:
+                db.get(inbox.SandboxJob, endpoint.split("/")[-1]).recover_after = inbox.now()
+                db.commit()
+        done = client.post(endpoint + "/" + operation, headers=HEADERS, json=body).json()
+        model_wire["release"].set()
+        assert running.result(7).json() == done
+    assert done["receipt"]["status"] == "blocked" and model_wire["used"] == ["plan"]
+    url = endpoint.rsplit("/", 1)[0]
+    assert TestClient(app).get(url, headers=HEADERS).json()[0] == done
+
+
+def assert_snake_receipt(repo, record, model_wire):
+    receipt = record["receipt"]
+    assert receipt["status"] == "passed", receipt
+    patch = receipt["review"]
+    assert [row["exit_code"] for row in receipt["checks"]] == [1, 0]
+    assert patch["applied"] is False and patch["isolation_config_verified"]
+    assert patch["tools"] == model_wire["used"]
+    assert patch["tools"].count("run_tests") == 2
+    assert "+            self.score += 1" in patch["patch"]
+    assert patch["patch_sha256"] == inbox.coding.review._sha(patch["patch"].encode())
+    assert patch["baseline_sha256"] == receipt["sandbox"]["archive_sha256"]
+    assert KEY not in str(record)
+    assert not (repo / "snake.py").exists()
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=repo) == b""
+    base = inbox.coding.sandbox.docker_base()
+    assert subprocess.run([*base, "container", "inspect", patch["container_id"]],
+                          capture_output=True, timeout=5).returncode != 0
+    print(f"Scripted Snake failed and repaired in Docker, patch {patch['patch_sha256']}")
+
+
+@pytest.mark.skipif(os.getenv("FORGE_REAL_DOCKER_TESTS") != "1", reason="requires explicit Docker")
+def test_real_docker_inbox_snake(setup_inbox, model_wire):
+    repo = setup_inbox[2]
+    client, endpoint, body = snake_task(repo)
+    response = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
+    assert response.is_success, response.text
+    assert_snake_receipt(repo, response.json(), model_wire)
+    assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json() == response.json()
+
+
+
+@pytest.mark.skipif(os.getenv("FORGE_CODING_BROWSER") != "1", reason="requires npm ci and Chrome")
+def test_coding_browser(setup_inbox, monkeypatch, model_wire):
+    """Actual browser, Vite, FastAPI, SQLite and local model HTTP transport."""
+    import socket
+    from threading import Thread
+
+    import uvicorn
+
+    from forge_pge.control_plane import api
+
+    _, engine, repo = setup_inbox
+    snake_checkout(repo)
+    api.ApprovalRecord.__table__.create(engine, checkfirst=True)
+    monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
+    monkeypatch.setattr(api, "list_project_snapshots", lambda: [
+        dict(id="fixture", name="Snake exercise", repo_path=str(repo))])
+    monkeypatch.setattr(api, "list_runtime_snapshots", lambda: [])
+    monkeypatch.setattr(api, "get_config_snapshot", lambda: {})
+    monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
+        control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
+    docker = os.getenv("FORGE_REAL_DOCKER_TESTS") == "1"
+    if not docker:
+        monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
+        monkeypatch.setattr(inbox.coding.sandbox, "docker_base", lambda: None)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            subprocess.run(["node", "tests/coding.mjs"], cwd=Path(__file__).parents[1] / "web",
+                           env={**os.environ, "FORGE_CONTROL_URL": url, "SNAKE_GOAL": GOAL},
+                           check=True, timeout=90)
+        finally:
+            server.should_exit = True
+            worker.join(5)
+    with inbox.SessionLocal() as db:
+        row = db.query(inbox.InboxTask).one()
+        assert row.state == "complete" and KEY not in str(row.receipt)
+        if docker:
+            assert_snake_receipt(repo, {"receipt": row.receipt}, model_wire)
+        else:
+            assert row.receipt["status"] == "blocked" and model_wire["used"][-1] == "run_tests"

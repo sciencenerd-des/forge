@@ -373,16 +373,8 @@ def run_text_review(scope: dict, approved_digest: str, replacement: bytes) -> di
     name = "forge-review-" + UUID(scope["run_id"]).hex
     # Never adopt or clean up a pre-existing name. Only this newly created
     # immutable container ID is eligible for cleanup or candidate receipt.
-    create = [*base, "create", "--name", name, "--pull=never", "--network=none",
-              "--label=org.forge.review.run=" + scope["run_id"],
-              "--label=org.forge.review.scope=" + approved_digest,
-              "--log-driver=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
-              "--pids-limit=64", "--ulimit=nofile=256:256", "--memory=512m", "--memory-swap=512m", "--cpus=1",
-              "--user=10001:10001", "--tmpfs=/workspace:rw,nosuid,nodev,noexec,size=16m,mode=1777",
-              "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777", "--workdir=/workspace",
-              "--env=HOME=/tmp", "--entrypoint=/usr/bin/timeout", "-i", scope["image_id"],
-              "--kill-after=3s", "30s", "/usr/bin/python3", "-I", "-B", "-c", RUNNER,
-              scope["path"], scope["before_sha256"], scope["replacement_sha256"]]
+    create = _fresh_command(base, name, scope, approved_digest, [
+        RUNNER, scope["path"], scope["before_sha256"], scope["replacement_sha256"]])
     container_id = None
     try:
         created = subprocess.run(create, env=sandbox._docker_env(), stdin=subprocess.DEVNULL,
@@ -416,3 +408,65 @@ def run_text_review(scope: dict, approved_digest: str, replacement: bytes) -> di
         return blocked("Review container cleanup unconfirmed", "unconfirmed")
     result["cleanup"] = "removed"
     return result
+
+
+def _fresh_command(base, name, scope, approved_digest, runner):
+    return [*base, "create", "--name", name, "--pull=never", "--network=none",
+              "--label=org.forge.review.run=" + scope["run_id"],
+              "--label=org.forge.review.scope=" + approved_digest,
+              "--log-driver=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+              "--pids-limit=64", "--ulimit=nofile=256:256", "--memory=512m", "--memory-swap=512m", "--cpus=1",
+              "--user=10001:10001", "--tmpfs=/workspace:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+              "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777", "--workdir=/workspace",
+              "--env=HOME=/tmp", "--entrypoint=/usr/bin/timeout", "-i", scope["image_id"],
+              "--kill-after=3s", "30s", "/usr/bin/python3", "-I", "-B", "-c", *runner]
+
+# The fixed prelude checks the exact candidate before any test code executes.
+# The pinned runner gets only that archive and suppresses test output.
+_CANDIDATE_PRELUDE = """
+import hashlib, io, sys
+_archive_size = int.from_bytes(sys.stdin.buffer.read(4), "big")
+if not 1 <= _archive_size <= 131072:
+    raise SystemExit(90)
+_archive = sys.stdin.buffer.read(_archive_size)
+if len(_archive) != _archive_size or hashlib.sha256(_archive).hexdigest() != sys.argv[1]:
+    raise SystemExit(90)
+sys.stdin = io.TextIOWrapper(io.BytesIO(_archive))
+"""
+CANDIDATE_RUNNER = _CANDIDATE_PRELUDE + sandbox.RUNNER
+CANDIDATE_RUNNER_SHA256 = _sha(CANDIDATE_RUNNER.encode())
+
+
+def run_review_tests(scope, candidate, checkpoint):
+    """Verify a fresh test container and its exact candidate, then remove it."""
+    base = sandbox.docker_base()
+    if not base:
+        raise ReviewBlocked("Local Docker unavailable")
+    name = f"forge-coding-{UUID(scope['run_id']).hex}-{scope['attempt']}"
+    fingerprint = digest(scope)
+    payload = len(candidate).to_bytes(4, "big") + candidate
+    args = _fresh_command(base, name, scope, fingerprint, [
+        CANDIDATE_RUNNER, scope["candidate_sha256"]])
+    checkpoint()
+    created = subprocess.run(args, env=sandbox._docker_env(), stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=10)
+    identity = created.stdout.strip()
+    if created.returncode or not CONTAINER_ID.fullmatch(identity):
+        raise ReviewBlocked("Fresh candidate test container identity unconfirmed")
+    active_error: BaseException | None = None
+    try:
+        if _observe(base, name, scope, fingerprint) != identity:
+            raise ReviewBlocked("Fresh candidate test container identity unconfirmed")
+        if not _isolation_verified(base, identity):
+            raise ReviewBlocked("Candidate test container isolation unconfirmed")
+        checkpoint()
+        exit_code, output = sandbox._bounded_container(
+            [*base, "start", "-a", "-i", identity], payload, checkpoint=checkpoint)
+        return exit_code, output, identity
+    except BaseException as exc:
+        active_error = exc
+        raise
+    finally:
+        cleaned = _cleanup(base, name, scope, fingerprint, identity)
+        if not cleaned and active_error is None:
+            raise ReviewBlocked("Candidate test container cleanup unconfirmed")

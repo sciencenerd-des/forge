@@ -65,6 +65,7 @@ export default function App() {
   const health = system.error ? 'offline' : (system.data?.control_plane.status ?? 'connecting')
   const offline = !!system.error
   const stale = offline || !!goals.error || !goals.data
+  const showApprovalCount = !stale && !partial && !approvals.error && count > 0
   const current = goals.data?.find((g) => g.id === detail)
   const names = useMemo(
     () => new Map(projects.data?.map((p) => [p.id, p.name])),
@@ -122,13 +123,13 @@ export default function App() {
             <a
               key={id}
               href={'#' + id}
-              aria-label={label}
+              aria-label={id === 'approvals' && showApprovalCount ? undefined : label}
               aria-current={page.id === id ? 'page' : undefined}
             >
               <Icon />
               <span className="long">{label}</span>
               <span className="short">{short}</span>
-              {id === 'approvals' && !stale && !partial && !approvals.error && count > 0 && (
+              {id === 'approvals' && showApprovalCount && (
                 <b>{count}</b>
               )}
             </a>
@@ -176,7 +177,7 @@ export default function App() {
             <a
               className={'health ' + health}
               href="#settings/config"
-              aria-label={'Control plane ' + health}
+              aria-label={health === 'running' ? 'Local online · Control plane' : 'Control plane ' + health}
             >
               <i />
               {health === 'running' ? 'Local online' : health}
