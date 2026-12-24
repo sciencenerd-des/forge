@@ -772,6 +772,22 @@
             "title": "Checks",
             "type": "array"
           },
+          "cleanup": {
+            "anyOf": [
+              {
+                "enum": [
+                  "removed",
+                  "unconfirmed",
+                  "not_attempted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup"
+          },
           "commit": {
             "anyOf": [
               {
@@ -806,6 +822,16 @@
               }
             ],
             "title": "Reason"
+          },
+          "sandbox": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxScopeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -1250,6 +1276,52 @@
         "title": "RuntimeRunStart",
         "type": "object"
       },
+      "SandboxScopeOut": {
+        "properties": {
+          "archive_bytes": {
+            "title": "Archive Bytes",
+            "type": "integer"
+          },
+          "archive_sha256": {
+            "title": "Archive Sha256",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "image_id": {
+            "title": "Image Id",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "runner_sha256": {
+            "title": "Runner Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "archive_sha256",
+          "archive_bytes",
+          "image_id",
+          "command",
+          "runner_sha256",
+          "limits"
+        ],
+        "title": "SandboxScopeOut",
+        "type": "object"
+      },
       "ScopeInput": {
         "additionalProperties": false,
         "properties": {
@@ -1355,6 +1427,15 @@
       "TaskInput": {
         "additionalProperties": false,
         "properties": {
+          "action": {
+            "default": "repo_watch.check_head.v1",
+            "enum": [
+              "repo_watch.check_head.v1",
+              "sandbox.pytest_tests.v1"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -1376,6 +1457,17 @@
           "checkout": {
             "title": "Checkout",
             "type": "string"
+          },
+          "claimed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed At"
           },
           "completed_at": {
             "anyOf": [
@@ -1430,6 +1522,21 @@
               }
             ]
           },
+          "recover_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recover After"
+          },
+          "recoverable": {
+            "title": "Recoverable",
+            "type": "boolean"
+          },
           "revoked_at": {
             "anyOf": [
               {
@@ -1440,6 +1547,16 @@
               }
             ],
             "title": "Revoked At"
+          },
+          "sandbox": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxScopeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "session_id": {
             "format": "uuid",
@@ -1453,6 +1570,7 @@
               "denied",
               "revoked",
               "expired",
+              "checking",
               "complete"
             ],
             "title": "State",
@@ -1472,7 +1590,11 @@
           "decided_at",
           "revoked_at",
           "completed_at",
-          "receipt"
+          "receipt",
+          "sandbox",
+          "claimed_at",
+          "recover_after",
+          "recoverable"
         ],
         "title": "TaskOut",
         "type": "object"
@@ -2254,6 +2376,74 @@
           }
         ],
         "summary": "Decide",
+        "tags": [
+          "task inbox"
+        ]
+      }
+    },
+    "/inbox/sessions/{session_id}/tasks/{task_id}/recover": {
+      "post": {
+        "operationId": "recover_inbox_sessions__session_id__tasks__task_id__recover_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recover",
         "tags": [
           "task inbox"
         ]

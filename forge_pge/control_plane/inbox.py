@@ -17,9 +17,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, ForeignKey, String, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 
 from .database import Base, SessionLocal
+from .pinned_sandbox import (
+    TEST_ACTION,
+    ScopeUnavailable,
+    blocked,
+    cleanup_owned_container,
+    prepare_scope,
+    run_pinned,
+)
 from .repo_watch import check_checkout
 from .repo_watch_schedule import project_checkout
 
@@ -54,6 +62,16 @@ class InboxTask(Base):
     revoked_at: Mapped[str | None] = mapped_column(String(40))
     completed_at: Mapped[str | None] = mapped_column(String(40))
     receipt: Mapped[dict | None] = mapped_column(JSON)
+    sandbox_job: Mapped["SandboxJob | None"] = relationship(uselist=False)
+
+
+class SandboxJob(Base):
+    # Separate additive table: existing #26 inbox task rows remain valid.
+    __tablename__ = "inbox_sandbox_jobs"
+    task_id: Mapped[str] = mapped_column(ForeignKey("inbox_tasks.id"), primary_key=True)
+    scope: Mapped[dict] = mapped_column(JSON)
+    claimed_at: Mapped[str | None] = mapped_column(String(40))
+    recover_after: Mapped[str | None] = mapped_column(String(40))
 
 
 class Input(BaseModel):
@@ -68,6 +86,7 @@ class SessionInput(Input):
 
 class TaskInput(Input):
     id: UUID
+    action: Literal["repo_watch.check_head.v1", "sandbox.pytest_tests.v1"] = ACTION
 
 
 class ScopeInput(Input):
@@ -91,6 +110,16 @@ class CheckOut(BaseModel):
     exit_code: int
 
 
+class SandboxScopeOut(BaseModel):
+    commit: str
+    archive_sha256: str
+    archive_bytes: int
+    image_id: str
+    command: str
+    runner_sha256: str
+    limits: dict[str, int]
+
+
 class ReceiptOut(BaseModel):
     id: UUID
     project_id: str
@@ -99,6 +128,8 @@ class ReceiptOut(BaseModel):
     reason: str | None
     commit: str | None
     checks: list[CheckOut]
+    sandbox: SandboxScopeOut | None = None
+    cleanup: Literal["removed", "unconfirmed", "not_attempted"] | None = None
 
 
 class TaskOut(BaseModel):
@@ -108,13 +139,17 @@ class TaskOut(BaseModel):
     action: str
     checkout: str
     digest: str
-    state: Literal["pending", "approved", "denied", "revoked", "expired", "complete"]
+    state: Literal["pending", "approved", "denied", "revoked", "expired", "checking", "complete"]
     created_at: str
     expires_at: str
     decided_at: str | None
     revoked_at: str | None
     completed_at: str | None
     receipt: ReceiptOut | None
+    sandbox: SandboxScopeOut | None
+    claimed_at: str | None
+    recover_after: str | None
+    recoverable: bool
 
 def db_session():
     with SessionLocal() as db:
@@ -134,9 +169,12 @@ def checkout_for(project_id: str) -> str:
     return canonical
 
 
-def digest_for(task_id: str, session_id: str, project_id: str, checkout: str) -> str:
-    payload = {"action": ACTION, "task_id": task_id, "session_id": session_id,
+def digest_for(task_id: str, session_id: str, project_id: str, checkout: str,
+               action: str = ACTION, scope: dict | None = None) -> str:
+    payload = {"action": action, "task_id": task_id, "session_id": session_id,
                "project_id": project_id, "checkout": checkout}
+    if scope is not None:
+        payload["sandbox"] = scope
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -152,7 +190,12 @@ def task_public(row: InboxTask) -> dict:
             "state": "expired" if expired else row.state,
             "created_at": row.created_at, "expires_at": row.expires_at,
             "decided_at": row.decided_at, "revoked_at": row.revoked_at, "completed_at": row.completed_at,
-            "receipt": row.receipt}
+            "receipt": row.receipt,
+            "sandbox": row.sandbox_job.scope if row.sandbox_job else None,
+            "claimed_at": row.sandbox_job.claimed_at if row.sandbox_job else None,
+            "recover_after": row.sandbox_job.recover_after if row.sandbox_job else None,
+            "recoverable": bool(row.state == "checking" and row.sandbox_job
+                                and row.sandbox_job.recover_after and row.sandbox_job.recover_after <= now())}
 
 
 def require_session(db: Session, session_id: UUID) -> InboxSession:
@@ -163,7 +206,11 @@ def require_session(db: Session, session_id: UUID) -> InboxSession:
 
 
 def require_task(db: Session, session_id: UUID, task_id: UUID) -> InboxTask:
-    row = db.get(InboxTask, str(task_id))
+    row = db.scalar(
+        select(InboxTask)
+        .options(selectinload(InboxTask.sandbox_job))
+        .where(InboxTask.id == str(task_id))
+    )
     if row is None or row.session_id != str(session_id):
         raise HTTPException(404, "Task not found in session")
     return row
@@ -200,8 +247,12 @@ def create_session(body: SessionInput, db: Session = Depends(db_session)) -> dic
 @router.get("/sessions/{session_id}/tasks", response_model=list[TaskOut])
 def tasks(session_id: UUID, db: Session = Depends(db_session)) -> list[dict]:
     require_session(db, session_id)
-    rows = db.scalars(select(InboxTask).where(InboxTask.session_id == str(session_id))
-                      .order_by(InboxTask.created_at.desc(), InboxTask.id))
+    rows = db.scalars(
+        select(InboxTask)
+        .options(selectinload(InboxTask.sandbox_job))
+        .where(InboxTask.session_id == str(session_id))
+        .order_by(InboxTask.created_at.desc(), InboxTask.id)
+    )
     return [task_public(row) for row in rows]
 
 
@@ -211,13 +262,24 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
     key = str(body.id)
     existing = db.get(InboxTask, key)
     if existing is None:
-        checkout = checkout_for(session.project_id)
+        sid, project_id = session.id, session.project_id
+        # Close the read transaction before running git/docker scope preparation.
+        db.rollback()
+        checkout = checkout_for(project_id)
+        scope = None
+        if body.action == TEST_ACTION:
+            try:
+                scope = prepare_scope(checkout)
+            except ScopeUnavailable as exc:
+                raise HTTPException(409, str(exc)) from None
         created = now()
-        row = InboxTask(id=key, session_id=session.id, project_id=session.project_id,
-                        checkout=checkout, action=ACTION,
-                        digest=digest_for(key, session.id, session.project_id, checkout),
+        row = InboxTask(id=key, session_id=sid, project_id=project_id,
+                        checkout=checkout, action=body.action,
+                        digest=digest_for(key, sid, project_id, checkout, body.action, scope),
                         state="pending", created_at=created,
                         expires_at=(datetime.fromisoformat(created) + timedelta(hours=24)).isoformat(timespec="microseconds"))
+        if scope is not None:
+            row.sandbox_job = SandboxJob(task_id=key, scope=scope)
         db.add(row)
         try:
             db.commit()
@@ -225,15 +287,16 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
         except IntegrityError:
             db.rollback()
             existing = db.get(InboxTask, key)
-    if existing is None or existing.session_id != session.id:
-        raise HTTPException(409, "Task request ID already used by another session")
+    if existing is None or existing.session_id != session.id or existing.action != body.action:
+        raise HTTPException(409, "Task request ID already used with different scope")
     return task_public(existing)
 
 
 def check_scope(row: InboxTask, digest: str) -> None:
-    if row.action != ACTION or row.digest != digest or row.digest != digest_for(
-        row.id, row.session_id, row.project_id, row.checkout
-    ):
+    scope = row.sandbox_job.scope if row.sandbox_job else None
+    if (row.action not in {ACTION, TEST_ACTION} or (row.action == TEST_ACTION) != (scope is not None)
+            or row.digest != digest or row.digest != digest_for(
+                row.id, row.session_id, row.project_id, row.checkout, row.action, scope)):
         raise HTTPException(409, "Action scope does not match")
 
 
@@ -288,12 +351,12 @@ def run(session_id: UUID, task_id: UUID, body: ScopeInput,
         db: Session = Depends(db_session)) -> dict:
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
-    if row.state == "complete":
+    if row.state == "complete" or row.state == "checking" and row.action == TEST_ACTION:
         return task_public(row)
     if row.state != "approved" or row.expires_at <= now():
         raise HTTPException(409, "A current action-specific approval is required")
-    # Revalidate the registered path at execution. The action explicitly pins
-    # the HEAD observed at run time, not the commit at approval time.
+    # Revalidate the registered path. Repo Watch resolves current HEAD; a
+    # sandbox task must retain the commit and archive pinned at request.
     if checkout_for(row.project_id) != row.checkout:
         raise HTTPException(409, "Registered checkout changed; create a new task")
     # Hold the write transaction across the bounded read-only check. Competing
@@ -309,14 +372,68 @@ def run(session_id: UUID, task_id: UUID, body: ScopeInput,
     if result.rowcount != 1:
         db.rollback()
         current = require_task(db, session_id, task_id)
-        if current.state == "complete":
+        if current.state == "complete" or current.state == "checking" and current.action == TEST_ACTION:
             return task_public(current)
         raise HTTPException(409, "Task is no longer executable")
+    if row.action == TEST_ACTION:
+        return execute_sandbox_claim(db, row, stamp)
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
                **check_checkout(row.checkout)}
     db.execute(update(InboxTask).where(InboxTask.id == row.id).values(
         state="complete", completed_at=now(), receipt=receipt
     ).execution_options(synchronize_session=False))
     db.commit()
+    db.refresh(row)
+    return task_public(row)
+
+
+def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str) -> dict:
+    """Commit the one-shot launch claim before touching Docker."""
+    job = row.sandbox_job
+    job.claimed_at = stamp
+    job.recover_after = (datetime.fromisoformat(stamp) + timedelta(seconds=120)).isoformat(timespec="microseconds")
+    scope, task_id, checkout, deadline = dict(job.scope), row.id, row.checkout, job.recover_after
+    db.commit()
+    # No retry after claim. If a worker vanishes, the expired claim becomes
+    # an explicitly blocked receipt. It cannot prove whether a test started.
+    try:
+        result = run_pinned(checkout, scope, task_id, deadline)
+    except Exception:
+        result = blocked(scope, "Sandbox runner failed without verified evidence",
+                         cleanup_owned_container(scope, task_id))
+    receipt = {"id": task_id, "project_id": row.project_id, "created_at": now(), **result}
+    saved = db.execute(update(InboxTask).where(
+        InboxTask.id == task_id, InboxTask.state == "checking", InboxTask.digest == row.digest,
+    ).values(state="complete", completed_at=now(), receipt=receipt).execution_options(synchronize_session=False))
+    if saved.rowcount == 1:
+        db.commit()
+    else:
+        db.rollback()
+    db.refresh(row)
+    return task_public(row)
+
+
+@router.post("/sessions/{session_id}/tasks/{task_id}/recover", response_model=TaskOut)
+def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
+            db: Session = Depends(db_session)) -> dict:
+    row = require_task(db, session_id, task_id)
+    check_scope(row, body.digest)
+    if row.action != TEST_ACTION:
+        raise HTTPException(409, "Only interrupted sandbox claims can be recovered")
+    if row.state == "complete":
+        return task_public(row)
+    if (row.state != "checking" or not row.sandbox_job.recover_after
+            or row.sandbox_job.recover_after > now()):
+        raise HTTPException(409, "No expired sandbox claim to recover")
+    receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
+               **blocked(row.sandbox_job.scope, "Interrupted claim: execution outcome unknown; never automatically rerun",
+                         cleanup_owned_container(row.sandbox_job.scope, row.id))}
+    saved = db.execute(update(InboxTask).where(
+        InboxTask.id == row.id, InboxTask.state == "checking", InboxTask.digest == body.digest,
+    ).values(state="complete", receipt=receipt, completed_at=now()).execution_options(synchronize_session=False))
+    if saved.rowcount == 1:
+        db.commit()
+    else:
+        db.rollback()
     db.refresh(row)
     return task_public(row)
