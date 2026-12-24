@@ -16,6 +16,7 @@ import {
   date,
   gitAction,
   goalUrl,
+  newRequestId,
   strataAction,
   taskName,
   taskState,
@@ -100,7 +101,7 @@ export default function Goals({
       let session = goal
       if (!session) {
         const key = JSON.stringify([selected, title.trim()])
-        if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
+        if (request.current?.key !== key) request.current = { key, id: newRequestId() }
         const row = await api.createInboxSession(request.current.id, selected, title.trim())
         session = { ...row, tasks: [] }
         setSaved(session)
@@ -108,7 +109,7 @@ export default function Goals({
       try {
         if (!draftOnly) {
           const key = JSON.stringify([session.id, action, options])
-          if (taskRequest.current?.key !== key) taskRequest.current = { key, id: crypto.randomUUID() }
+          if (taskRequest.current?.key !== key) taskRequest.current = { key, id: newRequestId() }
           await api.createInboxTask(session.id, taskRequest.current.id, action, options)
           taskRequest.current = undefined
         }

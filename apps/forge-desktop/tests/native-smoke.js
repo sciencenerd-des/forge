@@ -24,7 +24,8 @@
   }
   async function signal(title) {
     const result = await invoke('desktop_request', { request: {
-      op: 'create_session', body: { id: crypto.randomUUID(), project_id: 'fixture', title },
+      op: 'create_session', body: { id: '80936c0e-0b28-4600-9000-' + (title.includes('relaunch') ? '000000000002' : '000000000001'),
+      project_id: 'fixture', title },
     } })
     if (result.status !== 201) throw new Error('Cannot save native smoke checkpoint')
   }

@@ -93,19 +93,15 @@ impl Runtime {
         if self.owner.is_some() {
             return Ok(());
         }
-        fs::create_dir_all(&self.dir).map_err(|_| "Cannot create the desktop data directory.")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))
-                .map_err(|_| "Cannot secure the desktop data directory.")?;
-        }
+        private_directory(&self.dir)?;
+        let lock_path = self.dir.join("owner.lock");
+        refuse_link(&lock_path)?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.dir.join("owner.lock"))
+            .open(lock_path)
             .map_err(|_| "Cannot open the desktop workspace lock.")?;
         FileExt::try_lock_exclusive(&lock)
             .map_err(|_| "Another Forge desktop owns this workspace.")?;
@@ -178,8 +174,10 @@ impl Runtime {
         let token = Zeroizing::new(random_hex(32));
         let ready_file = self.dir.join(format!("ready-{}.json", random_hex(16)));
         let state = self.dir.join("state");
-        fs::create_dir_all(&state).map_err(|_| "Cannot create Forge's local state directory.")?;
-        let database_url = format!("sqlite:///{}", state.join("control.db").display());
+        private_directory(&state)?;
+        let database_path = state.join("control.db");
+        refuse_link(&database_path)?;
+        let database_url = format!("sqlite:///{}", database_path.display());
         let mut command = Command::new(config.python);
         command.args(["-I", "-B", "-m", "forge_pge.control_plane.desktop"])
             .env_clear()
@@ -247,6 +245,29 @@ impl Runtime {
     }
 }
 
+fn refuse_link(path: &Path) -> Result<(), &'static str> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("Forge desktop paths cannot be symbolic links.")
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Cannot inspect the desktop data path."),
+    }
+}
+
+fn private_directory(path: &Path) -> Result<(), &'static str> {
+    refuse_link(path)?;
+    fs::create_dir_all(path).map_err(|_| "Cannot create the desktop data directory.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|_| "Cannot secure the desktop data directory.")?;
+    }
+    Ok(())
+}
+
 fn validate_config_file(path: &Path, file: &File) -> Result<(), &'static str> {
     let metadata = file
         .metadata()
@@ -274,4 +295,26 @@ fn random_hex(length: usize) -> String {
     let mut bytes = vec![0u8; length];
     OsRng.fill_bytes(&mut bytes);
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn workspace_refuses_links_before_altering_permissions() {
+        let root = std::env::temp_dir().join(format!("forge-owned-{}", random_hex(12)));
+        let directory = root.join("unrelated");
+        let link = root.join("link");
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&directory, &link).unwrap();
+        assert!(private_directory(&link).is_err());
+        assert_eq!(
+            fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }
