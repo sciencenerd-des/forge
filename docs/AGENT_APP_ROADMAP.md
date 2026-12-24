@@ -74,8 +74,9 @@ failure. The write guard inspects the actual selected workspace instead of its
 potentially stale host mirror. Legacy grep/glob inspect the selected workspace
 and reject absolute/parent paths; searches resolve explicit paths in the selected workspace. Model-driven shell commands and shell-shaped
 `run_command` now require the same explicit host opt-in as argv execution. No third-party dynamic plugins, session tree,
-automatic compaction persistence, new network permissions, or live model
-compatibility claims are included in this first change. The next typed plugin
+new network permissions, or live model compatibility claims are included in the
+first change. The next context-projection milestone below is an independent
+stacked change. The next typed plugin
 work should add runtime capability decisions and action-bound approval receipts,
 not automatically enable the rest of the manifest for a model.
 
@@ -90,3 +91,40 @@ pytest tests/regression/test_coding_tool_contract.py -q
 An actual Unsloth/Muse coding run and real container edit test remain separate
 acceptance gates. The previous Repo Watch live UI result verified explanation
 budget/reasoning controls, not a general coding-agent or model-tool trial.
+
+## Context projection milestone
+
+Forge already had a deterministic compactor, but the executor never called it
+on its working transcript. This change wires it into both the reasoning and
+acting model requests. The original transcript remains in memory for the current
+executor invocation. Only an older contiguous prefix of complete assistant
+call/harness feedback pairs is projected. The first instruction pack, recent
+complete pairs, unexpected user/system messages, and all later messages remain
+verbatim in their original order. The historical note uses the assistant role
+and prioritizes recent failure observations before ordinary successful details.
+It is explicitly untrusted context, not authority or independent completion
+evidence. A short fixed harness delimiter (no raw tool data) follows the note to
+preserve assistant/user alternation expected by local chat templates.
+
+`PGE_CONTEXT_COMPACT_THRESHOLD` is an approximate chars/4 trigger, not the model's
+context window. `PGE_CONTEXT_COMPACT_KEEP` is a minimum recent message count
+rounded up to complete pairs (default four messages, allowing one old pair to
+project on step four of the normal four-decision executor when pressure exceeds
+the estimate trigger). If protected instructions and working messages
+alone exceed the threshold, Forge preserves them and reports the projection is
+still above the estimate trigger; it does not invent a real token count. Only the
+older-history **summary** is bounded, not the complete request including the
+protected working set and added reasoning instructions. The summary is bounded to 6,000 characters, accepted only if it reduces the estimate,
+and omits old raw model reasoning, complete file bodies and common secret-shaped
+lines when identifiable. This is not a comprehensive redaction mechanism; raw
+recent messages still go to the same configured model. Nothing new is sent to
+another model, network service or plugin.
+
+A best-effort durable `executor_context_projection` event records only project/task
+scope, iteration, estimate/report fields and whether the estimate remains above
+the trigger. It contains no raw transcript or summary; a logging failure does not
+block the executor or imply that an event was written. Existing file/test verdicts
+are unchanged. These events are not a resumable transcript. A durable append-only
+session tree with explicit parent links, real context-token telemetry and user
+branching remains a future milestone. The configured provider adapters pass the
+message list through; no live Muse chat-template acceptance has been run.
