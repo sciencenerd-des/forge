@@ -7,6 +7,16 @@ import tailwindcss from '@tailwindcss/vite'
 
 const controlUrl = process.env.FORGE_CONTROL_URL ?? 'http://127.0.0.1:8787'
 const localHost = /^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$/
+let isLocalControlTarget = false
+try {
+  const target = new URL(controlUrl)
+  isLocalControlTarget = ['http:', 'https:'].includes(target.protocol)
+    && localHost.test(target.host)
+    && !target.username && !target.password
+    && target.pathname === '/' && !target.search && !target.hash
+} catch {
+  isLocalControlTarget = false
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
@@ -31,23 +41,17 @@ export default defineConfig({
           const rawPath = req.url.split('?')[0]
           const ambiguous = rawPath.includes('%') || rawPath.includes('\\') || rawPath.includes('//')
             || rawPath.split('/').some(part => part === '.' || part === '..')
-          if (rawPath.startsWith('/api/inbox/') || ambiguous) {
-            const target = new URL(controlUrl)
-            if (!['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
-              || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
-              res.writeHead(403).end()
-              return
-            }
+          if ((rawPath === '/api/inbox' || rawPath.startsWith('/api/inbox/') || ambiguous) && !isLocalControlTarget) {
+            res.writeHead(403).end()
+            return
           }
         }
-        if (!req.headers['x-forge-unsloth']) return next()
+        if (!Object.hasOwn(req.headers, 'x-forge-unsloth')) return next()
         const host = req.headers.host ?? ''
-        const target = new URL(controlUrl)
         if (req.url !== '/api/repo-watch/local-model' || req.method !== 'POST'
           || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
           || !localHost.test(host) || !['http://'+host, 'https://'+host].includes(req.headers.origin ?? '')
-          || !['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
-          || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+          || !isLocalControlTarget) {
           res.writeHead(403).end()
           return
         }
