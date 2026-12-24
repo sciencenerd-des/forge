@@ -416,12 +416,15 @@ CHECK_DAEMON = inbox.coding._check_daemon
 CODING_HEADERS = {**HEADERS, "X-Forge-Unsloth": KEY}
 
 
-def snake_checkout(repo):
+def snake_checkout(repo, *, collection_error=False):
     (repo / "tests").mkdir()
     (repo / "SPEC.md").write_text("Create snake.py with tkinter only in main(). "
         "Expose Game(), body, food, score, over, step(direction=None), restart(). "
         "Grid 20x20, head at (10,10) moving right. Eating adds one point.")
-    (repo / "tests/test_game.py").write_bytes((SNAKE / "game_tests.txt").read_bytes())
+    test_source = (SNAKE / "game_tests.txt").read_bytes()
+    if collection_error:
+        test_source += b'\nraise SyntaxError("fixture collection failure must stay private")\n'
+    (repo / "tests/test_game.py").write_bytes(test_source)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                     "commit", "-m", "synthetic Snake exercise"], cwd=repo, check=True, capture_output=True)
@@ -437,6 +440,7 @@ def model_wire(monkeypatch):
     state = dict(mode="", used=[], requests=[], counted=[], generated=[], model=MODEL,
                  entered=Event(), release=Event(), second_count=Event())
     fixture = (SNAKE / "first_candidate.txt").read_text()
+    broken_suffix = "\ndef unfinished(\n"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -488,25 +492,37 @@ def model_wire(monkeypatch):
             messages = req["messages"]
             assert json.loads(messages[1]["content"]) == {"goal": GOAL, "target": "snake.py"}
             step = len(state["used"])
+            initial = fixture
+            edit = {"path": "snake.py", "old_string": "self.score += 2", "new_string": "self.score += 1"}
+            if mode == "syntax":
+                initial = fixture.replace("self.score += 2", "self.score += 1") + broken_suffix
+                edit = {"path": "snake.py", "old_string": broken_suffix, "new_string": ""}
             actions = [
                 ("plan", {"summary": "Inspect specification, create Snake, run tests and repair."}),
                 ("list_files", {}),
                 ("grep", {"pattern": "step("}),
                 ("read_file", {"path": "SPEC.md"}),
-                ("write_file", {"path": "snake.py", "content": fixture}),
+                ("write_file", {"path": "snake.py", "content": initial}),
                 ("run_tests", {}),
                 ("read_file", {"path": "snake.py"}),
-                ("edit_file", {"path": "snake.py", "old_string": "self.score += 2",
-                               "new_string": "self.score += 1"}),
+                ("edit_file", edit),
                 ("run_tests", {}),
             ]
             if step == 0 and mode == "wait":
                 state["entered"].set()
                 state["release"].wait(8)
             if step == 6:
-                assert json.loads(messages[-1]["content"])["result"]["pytest_exit"] == 1
+                feedback = json.loads(messages[-1]["content"])["result"]
+                if mode == "syntax":
+                    syntax = feedback["syntax_error"]
+                    assert set(syntax) == {"path", "line", "column"}
+                    assert syntax["path"] == "snake.py" and syntax["line"] > 0 and syntax["column"] > 0
+                    assert "pytest_exit" not in feedback and "unfinished" not in str(feedback)
+                    state["syntax_feedback"] = syntax
+                else:
+                    assert feedback["pytest_exit"] == 1
             if step == 7:
-                assert json.loads(messages[-1]["content"])["result"] == fixture
+                assert json.loads(messages[-1]["content"])["result"] == initial
             name, args = actions[step]
             if step == 3 and mode == "traversal":
                 args["path"] = "../SPEC.md"
@@ -533,8 +549,8 @@ def model_wire(monkeypatch):
             thread.join(2)
 
 
-def snake_task(repo, *, approve=True, model=MODEL, reasoning=None):
-    snake_checkout(repo)
+def snake_task(repo, *, approve=True, model=MODEL, reasoning=None, collection_error=False):
+    snake_checkout(repo, collection_error=collection_error)
     client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 42000))
     sid = str(uuid4())
     assert client.post("/inbox/sessions", headers=HEADERS, json={
@@ -730,7 +746,16 @@ def assert_snake_receipt(repo, record, model_wire):
     receipt = record["receipt"]
     assert receipt["status"] == "passed", receipt
     patch = receipt["review"]
-    assert [row["exit_code"] for row in receipt["checks"]] == [1, 0]
+    if model_wire["mode"] == "syntax":
+        assert receipt["checks"] == [
+            {"name": "Python syntax attempt 1", "exit_code": 86},
+            {"name": "Pinned pytest attempt 2", "exit_code": 0},
+        ]
+        assert receipt["syntax_errors"] == [{**model_wire["syntax_feedback"], "attempt": 1}]
+        assert "unfinished" not in str(receipt)
+    else:
+        assert [row["exit_code"] for row in receipt["checks"]] == [1, 0]
+        assert not receipt.get("syntax_errors")
     assert patch["applied"] is False and patch["isolation_config_verified"]
     assert patch["tools"] == model_wire["used"]
     assert patch["tools"].count("run_tests") == 2
@@ -743,11 +768,14 @@ def assert_snake_receipt(repo, record, model_wire):
     base = inbox.coding.sandbox.docker_base()
     assert subprocess.run([*base, "container", "inspect", patch["container_id"]],
                           capture_output=True, timeout=5).returncode != 0
-    print(f"Scripted Snake failed and repaired in Docker, patch {patch['patch_sha256']}")
+    print(f"Scripted Snake repaired in Docker (mode={model_wire['mode'] or 'pytest'}), "
+          f"checks={receipt['checks']}, patch={patch['patch_sha256']}")
 
 
 @pytest.mark.skipif(os.getenv("FORGE_REAL_DOCKER_TESTS") != "1", reason="requires explicit Docker")
-def test_real_docker_inbox_snake(setup_inbox, model_wire):
+@pytest.mark.parametrize("mode", ["pytest", "syntax"])
+def test_real_docker_inbox_snake(setup_inbox, model_wire, mode):
+    model_wire["mode"] = mode
     repo = setup_inbox[2]
     client, endpoint, body = snake_task(repo)
     checked = client.post(endpoint + "/preflight", headers=CODING_HEADERS, json=body)
@@ -758,6 +786,48 @@ def test_real_docker_inbox_snake(setup_inbox, model_wire):
     assert_snake_receipt(repo, response.json(), model_wire)
     assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json() == response.json()
 
+
+
+@pytest.mark.parametrize(("exit_code", "output"), [
+    (2, b"FORGE_PINNED_PYTEST_EXIT=2\n"),
+    (2, b"FORGE_CODING_SYNTAX_ERROR=4:8\n"),
+    (5, b"FORGE_PINNED_PYTEST_EXIT=5\n"),
+    (124, b""),
+    (86, b"FORGE_CODING_SYNTAX_ERROR=5000:88\n"),
+    (86, b"FORGE_CODING_SYNTAX_ERROR=2:7\nuntrusted output\n"),
+])
+def test_unconfirmed_failure_never_gets_syntax_repair(offline_coding, model_wire, monkeypatch, exit_code, output):
+    client, endpoint, body = snake_task(offline_coding)
+    monkeypatch.setattr(inbox.coding.review, "run_review_tests", lambda *_: (exit_code, output, "a" * 64))
+    response = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
+    receipt = response.json()["receipt"]
+    assert receipt["status"] == "blocked"
+    assert not receipt.get("review") and not receipt.get("syntax_errors")
+    assert "untrusted output" not in response.text
+    assert model_wire["used"] == ["plan", "list_files", "grep", "read_file", "write_file", "run_tests"]
+
+
+@pytest.mark.skipif(os.getenv("FORGE_REAL_DOCKER_TESTS") != "1", reason="requires explicit Docker")
+def test_real_docker_inbox_collection_error_is_not_syntax_repair(setup_inbox, model_wire, monkeypatch):
+    repo = setup_inbox[2]
+    run = inbox.coding.review.run_review_tests
+    observed = []
+
+    def observe(*args):
+        code, output, identity = run(*args)
+        observed.append((code, output))
+        return code, output, identity
+
+    monkeypatch.setattr(inbox.coding.review, "run_review_tests", observe)
+    client, endpoint, body = snake_task(repo, collection_error=True)
+    response = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
+    receipt = response.json()["receipt"]
+    assert receipt["status"] == "blocked", receipt
+    assert not receipt.get("review") and not receipt.get("syntax_errors")
+    assert "fixture collection failure must stay private" not in response.text
+    assert model_wire["used"] == ["plan", "list_files", "grep", "read_file", "write_file", "run_tests"]
+    assert observed == [(2, b"FORGE_PINNED_PYTEST_EXIT=2\n")]
+    print("Real isolated pytest exit 2 blocked without syntax repair or raw output")
 
 
 @pytest.mark.skipif(os.getenv("FORGE_CODING_BROWSER") != "1", reason="requires npm ci and Chrome")
@@ -781,6 +851,8 @@ def test_coding_browser(setup_inbox, monkeypatch, model_wire):
     monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
         control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
     docker = os.getenv("FORGE_REAL_DOCKER_TESTS") == "1"
+    if docker:
+        model_wire["mode"] = "syntax"
     if not docker:
         monkeypatch.setattr(inbox.coding, "_check_daemon", lambda: None)
         monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
@@ -794,7 +866,8 @@ def test_coding_browser(setup_inbox, monkeypatch, model_wire):
         worker.start()
         try:
             subprocess.run(["node", "tests/coding.mjs"], cwd=Path(__file__).parents[1] / "web",
-                           env={**os.environ, "FORGE_CONTROL_URL": url, "SNAKE_GOAL": GOAL},
+                           env={**os.environ, "FORGE_CONTROL_URL": url, "SNAKE_GOAL": GOAL,
+                                "FORGE_EXPECT_SYNTAX_REPAIR": str(int(docker))},
                            check=True, timeout=90)
         finally:
             server.should_exit = True

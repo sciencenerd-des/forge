@@ -886,6 +886,20 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "syntax_errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SyntaxFailureOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syntax Errors"
           }
         },
         "required": [
@@ -1488,6 +1502,34 @@
           "project_id"
         ],
         "title": "StopRunResultOut",
+        "type": "object"
+      },
+      "SyntaxFailureOut": {
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt",
+          "path",
+          "line",
+          "column"
+        ],
+        "title": "SyntaxFailureOut",
         "type": "object"
       },
       "TaskInput": {

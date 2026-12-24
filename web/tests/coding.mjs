@@ -85,6 +85,9 @@ try {
   await page.reload()
   await result.waitFor()
   if (docker) {
+    if (process.env.FORGE_EXPECT_SYNTAX_REPAIR === '1') {
+      await page.getByText(/Attempt 1 found a Python syntax error/).waitFor()
+    }
     const diff = page.getByRole('region', { name: 'Check receipt' }).locator('pre')
     assert.match(await diff.innerText(), /self\.score \+= 1/)
     await diff.focus()

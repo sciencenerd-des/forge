@@ -119,6 +119,12 @@ export function Receipt({
           <Status value={'exit ' + check.exit_code} />
         </div>
       ))}
+      {row.syntax_errors?.map(({ attempt, path, line, column }) => (
+        <p key={attempt} className="notice">
+          Attempt {attempt} found a Python syntax error in <code>{path}</code>
+          {line > 0 ? ' at line ' + line + (column > 0 ? ', column ' + column : '') : ''}.
+        </p>
+      ))}
       {row.review && (
         <div className="stack">
           <h3>Review patch · {row.sandbox?.coding?.target}</h3>
