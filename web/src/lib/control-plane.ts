@@ -12,6 +12,48 @@ export interface ControlPlaneRun {
   heartbeat_at: string | null
 }
 
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh'
+
+export interface ExplanationOptions {
+  receipt_id: string
+  model: string
+  effort?: Effort
+  budget: number
+  generation: number
+}
+
+export interface LocalResult {
+  status: 'ready' | 'complete' | 'blocked'
+  phase: 'connection' | 'receipt' | 'count' | 'generation' | 'validation'
+  message: string
+  model: string | null
+  context: number | null
+  reasoning: boolean
+  input_tokens: number | null
+  completion_tokens: number | null
+  finish: 'stop' | 'length' | 'tool_calls' | 'other' | null
+  elapsed_ms: number
+}
+
+export interface WatchReceipt {
+  id: string
+  project_id: string
+  created_at: string
+  status: 'passed' | 'failed' | 'blocked'
+  reason: string | null
+  commit: string | null
+  scheduled_for?: string
+  deferred?: boolean
+  checks: Array<{ name: string; exit_code: number }>
+}
+
+export interface WatchSchedule {
+  project_id: string
+  enabled_since: string
+  local_time: string
+  zone: string
+}
+
 export interface Approval {
   id: string
   run_id: string
@@ -107,6 +149,43 @@ export class ControlPlaneClient {
     return this.request('/runtime/runs/start', {
       method: 'POST',
       body: JSON.stringify({ goal }),
+    })
+  }
+
+  async localModel(key: string, options?: ExplanationOptions): Promise<LocalResult> {
+    if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      throw new Error('Local console required')
+    }
+    return this.request('/repo-watch/local-model', {
+      method: 'POST', headers: { 'X-Forge-Unsloth': key }, body: JSON.stringify(options ?? {}),
+      redirect: 'error', cache: 'no-store', mode: 'same-origin', signal: AbortSignal.timeout(125000),
+    })
+  }
+
+  listWatchSchedules(): Promise<WatchSchedule[]> {
+    return this.request('/repo-watch/schedules')
+  }
+
+  saveWatchSchedule(projectId: string, localTime: string, zone: string): Promise<WatchSchedule> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/schedule`, {
+      method: 'PUT', body: JSON.stringify({ local_time: localTime, zone }),
+    })
+  }
+
+  removeWatchSchedule(projectId: string): Promise<{ enabled: false }> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/schedule`, {
+      method: 'DELETE',
+    })
+  }
+
+  listWatchReceipts(): Promise<WatchReceipt[]> {
+    return this.request('/repo-watch/receipts')
+  }
+
+  checkRepo(projectId: string, occurrenceId: string): Promise<WatchReceipt> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/check`, {
+      method: 'POST',
+      body: JSON.stringify({ occurrence_id: occurrenceId }),
     })
   }
 

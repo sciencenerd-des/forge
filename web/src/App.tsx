@@ -5,6 +5,7 @@ import {
   Radio, Search, Settings2, ShieldCheck, TerminalSquare, Server, Check, X, FolderGit2, KeyRound,
 } from 'lucide-react'
 import './App.css'
+import RepoWatch from './pages/RepoWatch'
 import Settings from './pages/Settings'
 import {
   ControlPlaneClient,
@@ -13,7 +14,7 @@ import {
 
 type RunStatus = 'running' | 'paused' | 'completed' | 'failed'
 type NodeStatus = 'completed' | 'active' | 'waiting'
-type View = 'Runs' | 'Projects' | 'Approvals' | 'Config' | 'Settings'
+type View = 'Tasks' | 'Runs' | 'Projects' | 'Approvals' | 'Config' | 'Settings'
 
 interface RunEvent { id: number; time: string; source: string; kind: 'info' | 'success' | 'warning'; message: string }
 
@@ -124,6 +125,7 @@ function App() {
 
   const nav: Array<{ label: View; icon: typeof Activity; badge?: number }> = [
     { label: 'Runs', icon: Activity },
+    { label: 'Tasks', icon: Clock3 },
     { label: 'Projects', icon: Box, badge: projects.length || undefined },
     { label: 'Approvals', icon: ShieldCheck, badge: approvals.length || undefined },
     { label: 'Config', icon: Settings2 },
@@ -157,7 +159,7 @@ function App() {
         <main className="min-w-0 border-t-3 border-black">
           <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-white/8 bg-[#0d1013]/90 px-4 py-3 backdrop-blur md:px-6">
             <div className="min-w-0">
-              <div className="flex items-center gap-2"><span className={`status-dot ${status}`} /><span className="font-mono text-sm uppercase tracking-widest text-slate-400">{view === 'Runs' ? (liveRun?.status ?? status) : view}</span><span className="text-slate-700">/</span><span className="font-mono text-sm text-slate-500">{view === 'Runs' ? (liveRun?.id?.slice(0, 12) ?? 'idle') : provLabel(config)}</span></div>
+              <div className="flex items-center gap-2"><span className={`status-dot ${status}`} /><span className="font-mono text-sm uppercase tracking-widest text-slate-400">{view === 'Runs' ? (liveRun?.status ?? status) : view}</span><span className="text-slate-700">/</span><span className="font-mono text-sm text-slate-500">{view === 'Runs' ? (liveRun?.id?.slice(0, 12) ?? 'idle') : view === 'Tasks' ? 'Local Git checks · Optional explanation' : provLabel(config)}</span></div>
               <h1 className="run-title mt-1 truncate text-xl font-semibold text-white md:text-2xl">{headerTitle(view, liveRun)}</h1>
               {controlError && <div role="alert" className="mt-1 text-sm font-semibold text-red-700">{controlError}</div>}
             </div>
@@ -169,6 +171,7 @@ function App() {
           </header>
 
           {view === 'Runs' && <RunsView liveRun={liveRun} runtimeSystem={runtimeSystem} progress={progress} workflow={workflow} events={filteredEvents} eventQuery={eventQuery} onEventQuery={setEventQuery} goalDraft={goalDraft} onGoalDraft={setGoalDraft} onStartRun={() => void startRun()} starting={starting} lastEvaluatorLine={lastEvaluatorLine} />}
+          {view === 'Tasks' && <RepoWatch client={client} projects={projects} />}
           {view === 'Projects' && <ProjectsView projects={projects} />}
           {view === 'Approvals' && <ApprovalsView approvals={approvals} onDecide={decide} />}
           {view === 'Config' && <ConfigView config={config} />}
@@ -198,6 +201,7 @@ function findLastEvaluatorLine(lines: string[]): string | null {
 
 function headerTitle(view: View, run: RuntimeRun | null): string {
   if (view === 'Runs') return run?.goal_title ?? 'No active PGE run'
+  if (view === 'Tasks') return 'Repo Watch'
   if (view === 'Projects') return 'Projects'
   if (view === 'Approvals') return 'Approvals'
   return 'Configuration'

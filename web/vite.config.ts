@@ -5,13 +5,34 @@ import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// https://vite.dev/config/
+const controlUrl = process.env.FORGE_CONTROL_URL ?? 'http://127.0.0.1:8787'
+const localHost = /^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$/
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: 'local-receipt-boundary',
+    configureServer(server) {
+      // Check the original peer before the proxy replaces Host and injects its bearer.
+      server.middlewares.use((req, res, next) => {
+        if (!req.headers['x-forge-unsloth']) return next()
+        const host = req.headers.host ?? ''
+        const target = new URL(controlUrl)
+        if (req.url !== '/api/repo-watch/local-model' || req.method !== 'POST'
+          || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
+          || !localHost.test(host) || !['http://'+host, 'https://'+host].includes(req.headers.origin ?? '')
+          || !['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
+          || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+          res.writeHead(403).end()
+          return
+        }
+        next()
+      })
+    },
+  }],
   server: {
     proxy: {
       '/api': {
-        target: process.env.FORGE_CONTROL_URL ?? 'http://127.0.0.1:8787',
+        target: controlUrl,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ''),
         headers: {
