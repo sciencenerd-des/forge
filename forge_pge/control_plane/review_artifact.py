@@ -412,13 +412,30 @@ def _fresh_command(base, name, scope, approved_digest, runner):
 
 # The fixed prelude checks the exact candidate before any test code executes.
 # The pinned runner gets only that archive and suppresses test output.
-_CANDIDATE_PRELUDE = """
-import hashlib, io, sys
+CANDIDATE_SYNTAX_EXIT = 86
+_CANDIDATE_PRELUDE = f"""
+import hashlib, io, sys, tarfile
 _archive_size = int.from_bytes(sys.stdin.buffer.read(4), "big")
 if not 1 <= _archive_size <= 131072:
     raise SystemExit(90)
 _archive = sys.stdin.buffer.read(_archive_size)
 if len(_archive) != _archive_size or hashlib.sha256(_archive).hexdigest() != sys.argv[1]:
+    raise SystemExit(90)
+# Compile only the exact approved module, before extracting or importing any
+# code. pytest never emits this reserved exit code through the pinned runner.
+_target = sys.argv[2]
+try:
+    with tarfile.open(fileobj=io.BytesIO(_archive), mode="r:") as _tar:
+        _entry = _tar.getmember(_target)
+        if not _entry.isfile() or not 1 <= _entry.size <= 16384:
+            raise ValueError("unsupported candidate module")
+        with _tar.extractfile(_entry) as _stream:
+            compile(_stream.read(16385), _target, "exec", dont_inherit=True)
+except SyntaxError as _syntax:
+    print("FORGE_CODING_SYNTAX_ERROR=" + str(_syntax.lineno or 0) + ":" + str(_syntax.offset or 0),
+          flush=True)
+    raise SystemExit({CANDIDATE_SYNTAX_EXIT})
+except (OSError, ValueError, KeyError, tarfile.TarError):
     raise SystemExit(90)
 sys.stdin = io.TextIOWrapper(io.BytesIO(_archive))
 """
@@ -435,7 +452,7 @@ def run_review_tests(scope, candidate, checkpoint):
     fingerprint = digest(scope)
     payload = len(candidate).to_bytes(4, "big") + candidate
     args = _fresh_command(base, name, scope, fingerprint, [
-        CANDIDATE_RUNNER, scope["candidate_sha256"]])
+        CANDIDATE_RUNNER, scope["candidate_sha256"], scope["coding"]["target"]])
     checkpoint()
     created = subprocess.run(args, env=sandbox._docker_env(), stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=10)

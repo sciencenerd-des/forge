@@ -489,12 +489,23 @@ rather than replaying. The browser discards the preview on reload or a key
 change. The key is transient and travels only in the same-origin console
 header and the loopback model authorization header.
 
-Next, distinguish a verified Python syntax failure from pytest exit 2, which
-also covers interruption. Use a fixed in-container syntax check and bounded
-structured feedback. Require a new isolated pytest result after repair.
-Keep arbitrary interruption, timeout, no-tests and unknown evidence blocked.
-Stage timings can help diagnose use of the 330-second claim budget without
-retaining prompt or model output.
+### Repair verified Python syntax failures
+
+The coding test container compiles only the approved Python module from the
+digest-checked candidate before extracting the archive or running any tests.
+A dedicated runner exit and exact syntax marker record only the target, line
+and column. Forge can give that structured feedback to the model within the
+existing edit, turn and two-attempt limits. The next attempt receives a fresh
+container and must complete real pytest before Forge emits a tested patch.
+No source excerpt, exception text or test log enters the syntax feedback.
+
+Raw pytest exit 2 is still blocked, including test collection failure. It
+also covers interruption and is insufficient evidence of a module syntax
+error. Timeout, no-tests and unknown evidence are likewise blocked. Existing
+approvals pinned to an older prompt or candidate runner require a new scope.
+The synthetic hosted checks cover a broken module repaired before pytest,
+an ordinary failing test repaired after pytest and a collection failure
+without repair. Stage timings without raw prompt or output remain planned.
 
 ## Rust desktop and mobile application track (planned)
 

@@ -45,6 +45,7 @@ export interface WatchReceipt {
   scheduled_for?: string
   deferred?: boolean
   checks: Array<{ name: string; exit_code: number }>
+  syntax_errors?: Array<{ attempt: number; path: string; line: number; column: number }> | null
 }
 
 export interface InboxSession {

@@ -38,7 +38,8 @@ grep (pattern, path="."), read_file (path), write_file (path, content; only for 
 approved module), edit_file (path, old_string, new_string; one unique match after reading),
 and run_tests (no arguments). Only the approved module can change. Tests run offline.
 Read SPEC.md if listed. Plan first, then inspect, implement, and test. If tests fail,
-use the observed exit code to revisit the implementation, then test again. No other tools.
+use the reported test exit or syntax line and column to revisit the module, then test again.
+No other tools.
 Keep output small. Never start a GUI on import."""
 STEP = "Return exactly one next tool call."
 
@@ -341,12 +342,27 @@ def _save(files, target, name, args, seen, key):
     seen.discard(target)
 
 
+@dataclass(frozen=True)
+class TestEvidence:
+    exit_code: int
+    patch: dict | None = None
+    syntax: dict | None = None
+
+
 def _test(scope, baseline, files, digest, attempt, checkpoint):
     candidate = _tar(files)
     run_id = scope["coding"]["run_id"]
     evidence_scope = {**scope, "run_id": run_id, "approval_digest": digest,
                       "candidate_sha256": review._sha(candidate), "attempt": attempt}
     code, marker, identity = review.run_review_tests(evidence_scope, candidate, checkpoint)
+    if code == review.CANDIDATE_SYNTAX_EXIT:
+        match = re.fullmatch(rb"FORGE_CODING_SYNTAX_ERROR=(\d{1,4}):(\d{1,5})\n", marker)
+        if match:
+            line, column = map(int, match.groups())
+            if line <= review.MAX_TEXT_LINES + 1 and column <= LIMITS["file_bytes"] + 1:
+                return TestEvidence(code, syntax={"path": scope["coding"]["target"],
+                                                  "line": line, "column": column})
+        raise Rejected("Syntax check evidence unconfirmed")
     if code not in (0, 1) or marker != f"FORGE_PINNED_PYTEST_EXIT={code}\n".encode():
         raise Rejected("Test process outcome unconfirmed")
     patch = review.compare_archives(baseline, candidate, evidence_scope, identity)
@@ -355,7 +371,7 @@ def _test(scope, baseline, files, digest, attempt, checkpoint):
         raise Rejected("Patch exceeds approved scope")
     patch.update(provenance="host_built_candidate_tested_in_fresh_container", cleanup="removed",
                  isolation_config_verified=True, approval_digest=digest)
-    return code, patch
+    return TestEvidence(code, patch=patch)
 
 
 def execute(scope, digest, key, checkpoint, prepared):
@@ -380,6 +396,7 @@ def _loop(scope, digest, key, checkpoint, prepared):
     baseline, files = prepared.baseline, dict(prepared.files)
     history = _history(coding)
     seen, tools, checks = set(), [], []
+    syntax_errors = []
     pinned_feedback = {}
     writes = tested_writes = 0
     patch = None
@@ -413,17 +430,30 @@ def _loop(scope, digest, key, checkpoint, prepared):
         else:
             if writes == tested_writes or len(checks) >= LIMITS["tests"]:
                 raise Rejected("Tests require a changed candidate and remaining test budget")
+            if target not in files:
+                raise Rejected("Create the approved module before testing")
+            attempt = len(checks) + 1
             try:
-                code, patch = _test(scope, baseline, files, digest, len(checks) + 1, checkpoint)
+                evidence = _test(scope, baseline, files, digest, attempt, checkpoint)
             except (Rejected, review.ReviewBlocked, sandbox.ScopeUnavailable):
-                return sandbox.blocked(scope, "Isolated candidate or test evidence unavailable", "unconfirmed")
-            if key in patch["patch"]:
+                result = sandbox.blocked(scope, "Isolated candidate or test evidence unavailable", "unconfirmed")
+                if syntax_errors:
+                    result.update(syntax_errors=syntax_errors, checks=checks)
+                return result
+            patch, code = evidence.patch, evidence.exit_code
+            if patch and key in patch["patch"]:
                 raise Rejected("Patch contains local authentication material")
             tested_writes = writes
-            checks.append({"name": f"Pinned pytest attempt {len(checks) + 1}", "exit_code": code})
-            if code == 0 or len(checks) == LIMITS["tests"]:
+            if evidence.syntax is not None:
+                syntax_errors.append({**evidence.syntax, "attempt": attempt})
+                checks.append({"name": f"Python syntax attempt {attempt}", "exit_code": code})
+                outcome = {"syntax_error": evidence.syntax,
+                           "result": "Read and repair the approved module before running the fixed checks again."}
+            else:
+                checks.append({"name": f"Pinned pytest attempt {attempt}", "exit_code": code})
+                outcome = {"pytest_exit": code, "result": "Tests failed. Read the module and fix the candidate."}
+            if code == 0 or attempt == LIMITS["tests"]:
                 break
-            outcome = {"pytest_exit": code, "result": "Tests failed. Read the module and fix the candidate."}
         if name in ("plan", "list_files", "run_tests") or (name == "read_file" and args["path"] == "SPEC.md"):
             pinned_feedback[name] = outcome
         # Preserve the immutable goal and the last complete tool pair. This
@@ -434,7 +464,16 @@ def _loop(scope, digest, key, checkpoint, prepared):
             {"role": "user", "content": json.dumps({"history": pinned_feedback, "recent_tools": tools, "result": outcome, "next": STEP})},
         ]
     if patch is None or tested_writes != writes:
-        return sandbox.blocked(scope, "No tested candidate within the approved budget")
-    return {"status": "passed" if checks[-1]["exit_code"] == 0 else "failed", "reason": None,
-            "commit": scope["commit"], "checks": checks, "sandbox": scope, "cleanup": "removed",
-            "review": {**patch, "tools": tools, "input_tokens": provider.counts}}
+        result = sandbox.blocked(scope, "No tested candidate within the approved budget")
+        if syntax_errors:
+            result.update(syntax_errors=syntax_errors, checks=checks)
+            if patch is None and tested_writes == writes:
+                result.update(status="failed", reason="The last candidate failed the syntax check.",
+                              cleanup="removed")
+        return result
+    result = {"status": "passed" if checks[-1]["exit_code"] == 0 else "failed", "reason": None,
+              "commit": scope["commit"], "checks": checks, "sandbox": scope, "cleanup": "removed",
+              "review": {**patch, "tools": tools, "input_tokens": provider.counts}}
+    if syntax_errors:
+        result["syntax_errors"] = syntax_errors
+    return result

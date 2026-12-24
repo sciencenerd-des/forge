@@ -151,6 +151,13 @@ class SandboxScopeOut(BaseModel):
     coding: dict[str, str | None] | None = None
 
 
+class SyntaxFailureOut(BaseModel):
+    attempt: int
+    path: str
+    line: int
+    column: int
+
+
 class ReceiptOut(BaseModel):
     id: UUID
     project_id: str
@@ -161,6 +168,7 @@ class ReceiptOut(BaseModel):
     checks: list[CheckOut]
     sandbox: SandboxScopeOut | None = None
     review: dict | None = None
+    syntax_errors: list[SyntaxFailureOut] | None = None
     cleanup: Literal["removed", "unconfirmed", "not_attempted"] | None = None
 
 
