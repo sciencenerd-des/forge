@@ -184,7 +184,7 @@ fn key_for(provider: Provider) -> Result<Zeroizing<String>, &'static str> {
         Provider::Strata => "io.forgepge.desktop.strata",
         Provider::Unsloth => "io.forgepge.desktop.unsloth",
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "native-ui"))]
     {
         let bytes = Zeroizing::new(
             security_framework::passwords::get_generic_password(service, "forge").map_err(
@@ -197,7 +197,7 @@ fn key_for(provider: Provider) -> Result<Zeroizing<String>, &'static str> {
         }
         Ok(Zeroizing::new(key.into()))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(all(target_os = "macos", feature = "native-ui")))]
     {
         let _ = service;
         Err("Desktop model credentials are supported on macOS only.")

@@ -63,6 +63,16 @@ launchers and arbitrary process control are outside the bridge. [Tauri
 capabilities](https://v2.tauri.app/security/capabilities/) · [Sidecar
 guidance](https://v2.tauri.app/develop/sidecar/)
 
+The same Rust supervisor and route bridge also have an SDK-free process test.
+It starts the configured Python runtime, checks ownership and authentication,
+runs an approved synthetic Git check, stops the child, and restores the saved
+receipt after restart.
+
+\`\`\`sh
+FORGE_DESKTOP_TEST_PYTHON="$(command -v python3)" cargo test --locked --no-default-features --lib \
+  --manifest-path apps/forge-desktop/src-tauri/Cargo.toml
+\`\`\`
+
 Hosted macOS CI creates an ad-hoc-signed development bundle and a separate
 disposable smoke bundle with a native WebView test driver. The distributed
 build artifact contains no test driver. The suite checks packaged startup,
