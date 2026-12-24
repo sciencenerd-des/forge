@@ -1,73 +1,35 @@
-# React + TypeScript + Vite
+# Forge operator workspace
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Run `forge serve` from the repository environment and `make gui` from the root.
+Open the loopback URL printed by Vite. The development proxy reads the installation
+token server-side. Keep it out of browser storage and frontend environment variables.
 
-Currently, two official plugins are available:
+## Workflows
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Goals & tasks** saves a project session title. Save draft for later, or use
+  Review scope to request a single Git check or pinned Docker test. Ctrl/⌘ + Enter
+  previews the scope. You must approve and launch separately. The title never
+  becomes a shell command or a model prompt.
+- **Projects** lists registered runtime checkouts. Runtime goal and task totals
+  are separate from saved inbox sessions.
+- **Approvals** lists pending and revocable tasks alongside separate runtime requests.
+  Review the full digest, checkout, expiry and pinned inputs before deciding.
+- **Runs & activity** links to persisted task receipts and displays runtime snapshots
+  and the log tail. A Git receipt records metadata. A pytest receipt records the
+  process result. Neither establishes independent goal verification. The separate
+  legacy PGE control requires confirmation and can invoke configured providers.
+  General coding and diff export are unavailable in the goal workspace.
+- **Repo Watch** manages direct and daily Git checks. Only Repo Watch receipts can
+  be explained by local Unsloth. The key stays in memory on the Local model tab.
+  The request budget never resizes the loaded model.
+- **Settings** manages provider profiles and shows the resolved runtime configuration.
+  A provider test checks the model list. It does not establish inference readiness.
 
-## React Compiler
+## Checks
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
-
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+From `web/` run `npm ci`, `npm run lint`, `npm run test:proxy`, `npm run build`
+and `npm run test:ui`. Set `CHROME_BIN` to an installed Chromium executable if
+it is outside `/usr/bin/google-chrome`. Set `FORGE_UI_SCREENSHOTS` to a temporary
+directory for viewport captures. The UI test runs real Vite and a fresh browser
+with intercepted synthetic API data. It requires no installation token, project,
+model, Docker service or database.

@@ -121,7 +121,7 @@ export interface RuntimeRun {
   file_count: number
   test_count: number
   log_tail: string[]
-  model: string
+  model: string | null
 }
 
 export interface RuntimeSystem {
@@ -183,7 +183,7 @@ export class ControlPlaneClient {
     return this.request(`/runtime/runs/${encodeURIComponent(projectId)}/stop`, { method: 'POST' })
   }
 
-  startRun(goal: string): Promise<{ status: string; run_id: string }> {
+  startRun(goal: string): Promise<{ status: string; run_id: string; started: boolean; already_running: boolean }> {
     return this.request('/runtime/runs/start', {
       method: 'POST',
       body: JSON.stringify({ goal }),
@@ -276,8 +276,19 @@ export class ControlPlaneClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const isPost = (init.method ?? 'GET').toUpperCase() === 'POST'
+    const timeoutMs = path.endsWith('/run')
+        || path.includes('/local-model')
+        || (isPost && (path.endsWith('/tasks') || path.endsWith('/check') || path === '/runtime/runs/start'))
+      ? 125000
+      : 15000
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const signal = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      redirect: 'error',
+      cache: 'no-store',
+      signal,
       headers: {
         ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
         'Content-Type': 'application/json',
@@ -285,8 +296,10 @@ export class ControlPlaneClient {
       },
     })
     if (!response.ok) {
-      const detail = await response.text()
-      throw new Error(`Control plane returned ${response.status}: ${detail.slice(0, 500)}`)
+      const body = await response.json().catch(() => ({}))
+      const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined
+      const message = typeof detail === 'string' && detail ? detail.slice(0, 500) : 'Request rejected'
+      throw new Error(`${message} (HTTP ${response.status})`)
     }
     return response.json() as Promise<T>
   }

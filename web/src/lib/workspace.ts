@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ControlPlaneClient, type InboxSession, type InboxTask } from './control-plane'
+
+export const api = new ControlPlaneClient()
+export const gitAction = 'repo_watch.check_head.v1'
+export const testAction = 'sandbox.pytest_tests.v1'
+const dateFormatter = new Intl.DateTimeFormat([], { dateStyle: 'medium', timeStyle: 'short' })
+export const date = (stamp: string) => dateFormatter.format(new Date(stamp))
+export const taskName = (task: InboxTask) =>
+  task.action === gitAction
+    ? 'Git check'
+    : task.action === testAction
+      ? 'Pinned pytest'
+      : 'Unsupported action'
+export function taskState(task: InboxTask) {
+  return task.receipt?.status ?? (task.state === 'complete' ? 'Receipt unavailable' : task.state)
+}
+export const goalUrl = (id: string) => '#goals/' + encodeURIComponent(id)
+export const projectUrl = (id: string) => '#goals?project=' + encodeURIComponent(id)
+export const describeError = (error: unknown) =>
+  error instanceof Error ? error.message : 'Request failed'
+
+export type Goal = InboxSession & { tasks: InboxTask[]; unavailable?: boolean }
+// The API lists tasks per session. Bound fan-out and retain healthy sessions if one fails.
+export async function listGoals() {
+  const sessions = await api.listInboxSessions()
+  const rows: Goal[] = []
+  let index = 0
+  async function worker() {
+    while (index < sessions.length) {
+      const i = index++
+      const session = sessions[i]
+      try {
+        const tasks = await api.listInboxTasks(session.id)
+        rows[i] = {
+          ...session,
+          tasks: tasks.filter((t) => t.session_id === session.id && t.project_id === session.project_id),
+        }
+      } catch {
+        rows[i] = { ...session, tasks: [], unavailable: true }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, sessions.length) }, worker))
+  return rows
+}
+export interface Feed<T> {
+  data?: T
+  error?: string
+  refresh: () => Promise<void>
+}
+
+// Superseded polls must never put an old approval or receipt back on screen.
+export function useFeed<T>(read: () => Promise<T>, interval = 0): Feed<T> {
+  const [state, setState] = useState<{ data?: T; error?: string }>({})
+  const sequence = useRef(0)
+  const intervalRef = useRef(interval)
+  intervalRef.current = interval
+  const hasLoaded = useRef(false)
+  const rescheduleRef = useRef<((delay: number) => void) | null>(null)
+  const refresh = useCallback(async () => {
+    const id = ++sequence.current
+    try {
+      const data = await read()
+      if (id === sequence.current) setState({ data })
+    } catch (err) {
+      if (id === sequence.current) setState((last) => ({ ...last, error: describeError(err) }))
+    }
+  }, [read])
+  useEffect(() => {
+    const invalidate = () => {
+      sequence.current += 1
+    }
+    let timer: number | undefined
+    let active = true
+    const schedule = (delay: number) => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      if (!active || document.hidden) return
+      timer = window.setTimeout(poll, delay)
+    }
+    rescheduleRef.current = schedule
+    const poll = async () => {
+      if (!active || document.hidden) return
+      await refresh()
+      hasLoaded.current = true
+      if (active && intervalRef.current) schedule(intervalRef.current)
+    }
+    const onVisibility = () => {
+      if (!document.hidden && active) {
+        schedule(0)
+      } else if (timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    schedule(hasLoaded.current && intervalRef.current ? intervalRef.current : 0)
+    return () => {
+      active = false
+      rescheduleRef.current = null
+      invalidate()
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [refresh])
+  useEffect(() => {
+    if (!hasLoaded.current || document.hidden || !rescheduleRef.current) return
+    if (interval) rescheduleRef.current(interval)
+  }, [interval])
+  return { ...state, refresh }
+}
+
+export function useOperation() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const running = useRef(false)
+  async function perform(work: () => Promise<void>, refresh?: () => Promise<void>) {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await work()
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      await refresh?.()
+      running.current = false
+      setBusy(false)
+    }
+  }
+  return { busy, error, perform }
+}

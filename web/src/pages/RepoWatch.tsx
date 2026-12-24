@@ -1,143 +1,205 @@
+import { useState } from 'react'
+import { CalendarClock, GitBranch } from 'lucide-react'
+import type { ProjectSummary, WatchReceipt } from '../lib/control-plane'
+import { api, date, useFeed, useOperation } from '../lib/workspace'
+import { Alert, Empty, Heading, Receipt, Status } from '../ui'
 import LocalModel from './LocalModel'
-import { useEffect, useState } from 'react'
-import type { ControlPlaneClient, ProjectSummary, WatchReceipt, WatchSchedule } from '../lib/control-plane'
 
-export default function RepoWatch({ client, projects }: {
-  client: ControlPlaneClient
+const history = () => api.listWatchReceipts()
+const schedules = () => api.listWatchSchedules()
+const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+export default function RepoWatch({
+  projects,
+  model,
+  initialProject,
+  disabled,
+}: {
   projects: ProjectSummary[]
+  model: boolean
+  initialProject: string
+  disabled: boolean
 }) {
-  const [project, setProject] = useState('')
-  const [receipts, setReceipts] = useState<WatchReceipt[]>([])
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [plans, setPlans] = useState<WatchSchedule[]>([])
-  const [scheduleDraft, setScheduleDraft] = useState<{ localTime: string; zone: string } | null>(null)
-  const [defaultZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
-  const [plansReady, setPlansReady] = useState(false)
-  const [scheduleBusy, setScheduleBusy] = useState(false)
-  const [scheduleStatus, setScheduleStatus] = useState('')
-  const [historyError, setHistoryError] = useState(false)
-  const [pending, setPending] = useState<{ project: string; id: string } | null>(null)
-  useEffect(() => {
-    let active = true
-    const refresh = () => {
-      void client.listWatchReceipts().then((rows) => {
-        if (active) {
-          setReceipts((current) => mergeReceipts(current, rows))
-          setHistoryError(false)
-        }
-      }).catch(() => {
-        if (active) setHistoryError(true)
-      })
-    }
-    refresh()
-    void client.listWatchSchedules().then((rows) => {
-      if (active) {
-        setPlans(rows)
-        setPlansReady(true)
-      }
-    }).catch(() => {
-      if (active) setScheduleStatus('Could not load daily schedules.')
-    })
-    const timer = window.setInterval(refresh, 15_000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [client])
-
-  async function updateSchedule(disable = false) {
-    setScheduleBusy(true)
-    setScheduleStatus('')
-    try {
-      if (disable) {
-        await client.removeWatchSchedule(project)
-        setPlans((rows) => rows.filter((row) => row.project_id !== project))
-        setScheduleDraft(null)
-        setScheduleStatus('Daily check disabled.')
-      } else {
-        const row = await client.saveWatchSchedule(project, localTime, zone)
-        setPlans((rows) => [...rows.filter((item) => item.project_id !== project), row])
-        setScheduleDraft(null)
-        setScheduleStatus('Daily check saved.')
-      }
-    } catch {
-      setScheduleStatus('Could not confirm the schedule change. Check the time zone or reopen Tasks.')
-    } finally {
-      setScheduleBusy(false)
-    }
+  const receipts = useFeed(history, 15000)
+  const plans = useFeed(schedules, 15000)
+  const [project, setProject] = useState(initialProject)
+  const [draft, setDraft] = useState<{ time: string; zone: string }>()
+  const [message, setMessage] = useState('')
+  const [pending, setPending] = useState('')
+  const [last, setLast] = useState<WatchReceipt>()
+  const [review, setReview] = useState(false)
+  const { busy, error, perform } = useOperation()
+  const plan = plans.data?.find((p) => p.project_id === project)
+  const time = draft?.time ?? plan?.local_time ?? '09:00'
+  const zone = draft?.zone ?? plan?.zone ?? defaultZone
+  const checkout = projects.find((p) => p.id === project)?.repo_path
+  function run() {
+    const id = pending || crypto.randomUUID()
+    setPending(id)
+    setLast(undefined)
+    void perform(async () => {
+      setLast(await api.checkRepo(project, id))
+      setPending('')
+      setReview(false)
+    }, receipts.refresh)
   }
-
-  const activePlan = plans.find((row) => row.project_id === project)
-  const localTime = scheduleDraft?.localTime ?? activePlan?.local_time ?? '09:00'
-  const zone = scheduleDraft?.zone ?? activePlan?.zone ?? defaultZone
-
-  async function run() {
-    const attempt = pending ?? { project, id: crypto.randomUUID() }
-    setPending(attempt)
-    setBusy(true)
-    setError('')
-    try {
-      const row = await client.checkRepo(attempt.project, attempt.id)
-      setReceipts((rows) => mergeReceipts([row], rows))
-      setPending(null)
-    } catch {
-      setError('Could not confirm the check. Retry uses the same request so it will not create a second receipt.')
-    } finally {
-      setBusy(false)
-    }
+  function schedule(remove = false) {
+    setMessage('')
+    void perform(async () => {
+      if (remove) await api.removeWatchSchedule(project)
+      else await api.saveWatchSchedule(project, time, zone.trim())
+      setDraft(undefined)
+      setMessage(remove ? 'Daily check disabled.' : 'Daily check saved.')
+    }, plans.refresh)
   }
-  return <section aria-label="Repo Watch" className="space-y-4 p-4">
-    <p>Read-only Git checks for an existing checkout. This does not run the project test suite.</p>
-    <label className="block">Registered project
-      <select className="ml-2 rounded border p-2" value={project} disabled={busy || pending !== null || scheduleBusy} onChange={(e) => {
-        setProject(e.target.value)
-        setScheduleDraft(null)
-        setScheduleStatus('')
-      }}>
-        <option value="">Choose a project</option>
-        {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-    </label>
-    <button className="rounded bg-amber-300 p-2 text-black disabled:opacity-50"
-      disabled={!project || busy} onClick={() => void run()}>{busy ? 'Checking…' : pending ? 'Retry check' : 'Run now'}</button>
-    {error && <p role="alert">{error}</p>}
-    {pending && !busy && <button type="button" className="ml-2 underline" onClick={() => {
-      setPending(null)
-      setError('The previous request may still have saved a receipt.')
-    }}>Stop retrying</button>}
-    <fieldset className="space-y-2 border border-slate-600 p-3" disabled={scheduleBusy || !plansReady}>
-      <legend>Daily schedule</legend>
-      <p>Runs while Forge is available. After downtime, only the latest missed occurrence is eligible and will be labeled deferred.</p>
-      {activePlan && <p>Enabled at {activePlan.local_time} ({activePlan.zone})</p>}
-      <label className="block">Local time <input className="rounded border p-1" type="time" value={localTime}
-        onChange={(e) => setScheduleDraft({ localTime: e.target.value, zone })} required /></label>
-      <label className="block">IANA time zone <input className="rounded border p-1" value={zone}
-        onChange={(e) => setScheduleDraft({ localTime, zone: e.target.value })} required /></label>
-      <button className="rounded border p-2 disabled:opacity-50" disabled={!project || !localTime || !zone.trim()}
-        onClick={() => void updateSchedule()}>Save daily check</button>
-      {activePlan && <button className="ml-2 underline" onClick={() => void updateSchedule(true)}>Disable daily check</button>}
-      {scheduleStatus && <p role="status">{scheduleStatus}</p>}
-    </fieldset>
-    <LocalModel client={client} receipts={receipts} />
-    <h2 className="text-lg font-bold">Saved receipts</h2>
-    {historyError && <p role="status">Could not load saved history.</p>}
-    {!historyError && receipts.length === 0 && <p>No saved receipts.</p>}
-    <ul aria-live="polite" className="space-y-3">
-      {receipts.map((row) => <li key={row.id} className="rounded border border-slate-600 p-3">
-        <p>{projects.find((item) => item.id === row.project_id)?.name ?? 'Registered project'} · {row.status}
-          {' · '}<time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString()}</time></p>
-        {row.scheduled_for && <p>Scheduled for {new Date(row.scheduled_for).toLocaleString()}
-          {row.deferred ? ' · Deferred' : ''}</p>}
-        {row.commit && <code className="break-all">{row.commit}</code>}
-        {row.reason && <p>{row.reason}</p>}
-        {row.checks.length > 0 && <ul>{row.checks.map((check) => (
-          <li key={check.name}>{check.name}: exit {check.exit_code}</li>
-        ))}</ul>}
-      </li>)}
-    </ul>
-  </section>
-}
-
-function mergeReceipts(preferred: WatchReceipt[], additional: WatchReceipt[]): WatchReceipt[] {
-  return Array.from(new Map([...additional, ...preferred].map((row) => [row.id, row])).values())
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, 100)
+  return (
+    <>
+      <div className="tabs">
+        <a href="#watch" aria-current={!model}>
+          Repo Watch
+        </a>
+        <a href="#watch/model" aria-current={model}>
+          Local model
+        </a>
+      </div>
+      <Alert>{receipts.error && 'Receipt history unavailable. Displayed records may be stale.'}</Alert>
+      {model ? (
+        <>
+          <Heading title="Local explanation">
+            Use Unsloth to highlight a recorded Git check from Repo Watch. This cannot change the
+            verdict.
+          </Heading>
+          <LocalModel
+            client={api}
+            receipts={receipts.error ? [] : (receipts.data ?? [])}
+            offline={disabled}
+          />
+        </>
+      ) : (
+        <>
+          <Heading title="Repo Watch">
+            Run a direct read-only Git check or schedule one daily. This separate workflow never runs
+            tests.
+          </Heading>
+          <section className="panel stack">
+            <label>
+              Registered project
+              <select
+                aria-label="Registered project"
+                value={project}
+                disabled={disabled || busy || !!pending}
+                onChange={(e) => {
+                  setProject(e.target.value)
+                  setDraft(undefined)
+                  setMessage('')
+                  setReview(false)
+                  setLast(undefined)
+                }}
+              >
+                <option value="">Choose a checkout</option>
+                {projects
+                  .filter((p) => p.repo_path)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {plans.data?.some((row) => row.project_id === p.id) ? ' · Daily' : ''}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {checkout && <code>{checkout}</code>}
+            {review && (
+              <p>
+                Resolve HEAD and read its root tree once for this checkout. This runs immediately on
+                confirmation.
+              </p>
+            )}
+            <div className="row">
+              {review ? (
+                <>
+                  <button className="primary" disabled={!checkout || disabled || busy} onClick={run}>
+                    {pending ? 'Retry same check' : 'Run Git check now'}
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      setReview(false)
+                      setPending('')
+                    }}
+                  >
+                    {pending ? 'Stop retrying' : 'Cancel'}
+                  </button>
+                </>
+              ) : (
+                <button disabled={!checkout || disabled || busy} onClick={() => setReview(true)}>
+                  <GitBranch />
+                  Review one-time check
+                </button>
+              )}
+            </div>
+            {pending && !busy && (
+              <p>Result unconfirmed. A receipt may already exist. Retry uses the same request ID.</p>
+            )}
+            {last && <Receipt row={last} />}
+          </section>
+          <Alert>{error}</Alert>
+          <fieldset
+            className="stack panel"
+            disabled={!checkout || disabled || busy || !plans.data || !!plans.error || !!pending}
+          >
+            <div className="spread">
+              <h2 className="row">
+                <CalendarClock />
+                Daily schedule
+              </h2>
+              {plan && <Status value={plan.local_time + ' · ' + plan.zone} />}
+            </div>
+            <p>
+              Runs while Forge is available. After downtime, only the latest missed check is eligible and
+              marked deferred.
+            </p>
+            <Alert>{plans.error && 'Daily schedules unavailable.'}</Alert>
+            <div className="grid">
+              <label>
+                Local time
+                <input
+                  type="time"
+                  value={time}
+                  onChange={(e) => setDraft({ time: e.target.value, zone })}
+                />
+              </label>
+              <label>
+                IANA time zone
+                <input value={zone} onChange={(e) => setDraft({ time, zone: e.target.value })} />
+              </label>
+            </div>
+            <div className="row">
+              <button className="primary" disabled={!time || !zone.trim()} onClick={() => schedule()}>
+                Save daily check
+              </button>
+              {plan && <button onClick={() => schedule(true)}>Disable daily check</button>}
+            </div>
+            <p role="status">{message}</p>
+          </fieldset>
+          <div className="spread">
+            <h2>Saved receipts</h2>
+            <a href="#watch/model">Explain with Unsloth →</a>
+          </div>
+          {receipts.data?.map((row) => (
+            <details className="panel" key={row.id}>
+              <summary>
+                {projects.find((p) => p.id === row.project_id)?.name ?? row.project_id} ·{' '}
+                {date(row.created_at)} · {row.status}
+                {row.deferred ? ' · Deferred' : ''}
+              </summary>
+              <Receipt row={row} />
+            </details>
+          ))}
+          {!receipts.error && !receipts.data?.length && (
+            <Empty>{receipts.data ? 'No Repo Watch receipts yet.' : 'Loading receipts…'}</Empty>
+          )}
+        </>
+      )}
+    </>
+  )
 }
