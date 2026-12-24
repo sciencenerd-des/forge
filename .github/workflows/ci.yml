@@ -60,6 +60,7 @@ jobs:
         run: |
           npm ci
           npm run lint
+          npm run test:proxy
           npm run build
 
   rust:

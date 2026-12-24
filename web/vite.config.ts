@@ -7,6 +7,16 @@ import tailwindcss from '@tailwindcss/vite'
 
 const controlUrl = process.env.FORGE_CONTROL_URL ?? 'http://127.0.0.1:8787'
 const localHost = /^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$/
+let isLocalControlTarget = false
+try {
+  const target = new URL(controlUrl)
+  isLocalControlTarget = ['http:', 'https:'].includes(target.protocol)
+    && localHost.test(target.host)
+    && !target.username && !target.password
+    && target.pathname === '/' && !target.search && !target.hash
+} catch {
+  isLocalControlTarget = false
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
@@ -14,14 +24,34 @@ export default defineConfig({
     configureServer(server) {
       // Check the original peer before the proxy replaces Host and injects its bearer.
       server.middlewares.use((req, res, next) => {
-        if (!req.headers['x-forge-unsloth']) return next()
+        // The dev proxy injects an installation bearer, so validate every
+        // matching incoming /api path before proxy rewriting/ASGI decoding.
+        // Encoded and ambiguous aliases must not bypass the inbox boundary.
+        if (req.url?.startsWith('/api')) {
+          const host = req.headers.host ?? ''
+          const origin = req.headers.origin
+          const sameOrigin = ['http://'+host, 'https://'+host].includes(origin ?? '')
+          if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
+            || !localHost.test(host)
+            || (!['GET', 'HEAD'].includes(req.method ?? '') && !sameOrigin)
+            || (origin !== undefined && !sameOrigin)) {
+            res.writeHead(403).end()
+            return
+          }
+          const rawPath = req.url.split('?')[0]
+          const ambiguous = rawPath.includes('%') || rawPath.includes('\\') || rawPath.includes('//')
+            || rawPath.split('/').some(part => part === '.' || part === '..')
+          if ((rawPath === '/api/inbox' || rawPath.startsWith('/api/inbox/') || ambiguous) && !isLocalControlTarget) {
+            res.writeHead(403).end()
+            return
+          }
+        }
+        if (!Object.hasOwn(req.headers, 'x-forge-unsloth')) return next()
         const host = req.headers.host ?? ''
-        const target = new URL(controlUrl)
         if (req.url !== '/api/repo-watch/local-model' || req.method !== 'POST'
           || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
           || !localHost.test(host) || !['http://'+host, 'https://'+host].includes(req.headers.origin ?? '')
-          || !['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
-          || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+          || !isLocalControlTarget) {
           res.writeHead(403).end()
           return
         }
