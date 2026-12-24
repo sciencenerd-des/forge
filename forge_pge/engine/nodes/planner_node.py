@@ -72,10 +72,19 @@ def planner_node(state: AgentState) -> Dict:
                 description="Forge project workspace"
             )
             
-        db_goal = state_goal(db, state)
-        if db_goal is not None and db_goal.status == "completed":
-            print("🏁 planner: goal already completed — no further work.")
-            return {"active_task": None}
+        if state.get("bound_goal_id"):
+            from forge_pge.engine.runtime import active_goal_query
+            db_goal = active_goal_query(db, project_id, state.get("bound_goal_id"))
+            if db_goal.status == "completed":
+                print("🏁 planner: goal already completed — no further work.")
+                return {"active_task": None}
+            if db_goal.status not in ("active", "proposed"):
+                raise GoalBindingError("Bound goal is not actionable")
+        else:
+            db_goal = state_goal(db, state)
+            if db_goal is not None and db_goal.status == "completed":
+                print("🏁 planner: goal already completed — no further work.")
+                return {"active_task": None}
         if not db_goal:
             db_goal = service.create_goal(
                 project_id=project_id,
@@ -329,6 +338,8 @@ def planner_node(state: AgentState) -> Dict:
         
         # Save new tasks to the database
         db_goal = state_goal(db, state)
+        if db_goal is None:
+            return {"active_task": None}
         for nt in new_tasks_data:
             # Check if task already exists
             existing = db.query(ForgeTask).filter(

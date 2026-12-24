@@ -62,12 +62,18 @@ def _db_snapshot(project_id: str, goal_id: str | None = None) -> dict:
         test_query = db.query(ForgeTestRun).filter(ForgeTestRun.project_id == project_id)
         if goal_id:
             ids = [t.id for t in tasks]
-            file_query = file_query.filter(ForgeFileChange.task_id.in_(ids))
-            test_query = test_query.filter(ForgeTestRun.task_id.in_(ids))
-        fcs = (file_query
-               .order_by(ForgeFileChange.created_at.desc()).limit(5).all())
-        trs = (test_query
-               .order_by(ForgeTestRun.created_at.desc()).limit(5).all())
+            if ids:
+                fcs = (file_query.filter(ForgeFileChange.task_id.in_(ids))
+                       .order_by(ForgeFileChange.created_at.desc()).limit(5).all())
+                trs = (test_query.filter(ForgeTestRun.task_id.in_(ids))
+                       .order_by(ForgeTestRun.created_at.desc()).limit(5).all())
+            else:
+                fcs, trs = [], []
+        else:
+            fcs = (file_query
+                   .order_by(ForgeFileChange.created_at.desc()).limit(5).all())
+            trs = (test_query
+                   .order_by(ForgeTestRun.created_at.desc()).limit(5).all())
         return {
             "goal": {"title": g.title, "status": g.status,
                      "criteria": g.success_criteria or []} if g else None,
