@@ -808,8 +808,17 @@ def test_unconfirmed_failure_never_gets_syntax_repair(offline_coding, model_wire
 
 
 @pytest.mark.skipif(os.getenv("FORGE_REAL_DOCKER_TESTS") != "1", reason="requires explicit Docker")
-def test_real_docker_inbox_collection_error_is_not_syntax_repair(setup_inbox, model_wire):
+def test_real_docker_inbox_collection_error_is_not_syntax_repair(setup_inbox, model_wire, monkeypatch):
     repo = setup_inbox[2]
+    run = inbox.coding.review.run_review_tests
+    observed = []
+
+    def observe(*args):
+        code, output, identity = run(*args)
+        observed.append((code, output))
+        return code, output, identity
+
+    monkeypatch.setattr(inbox.coding.review, "run_review_tests", observe)
     client, endpoint, body = snake_task(repo, collection_error=True)
     response = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
     receipt = response.json()["receipt"]
@@ -817,7 +826,8 @@ def test_real_docker_inbox_collection_error_is_not_syntax_repair(setup_inbox, mo
     assert not receipt.get("review") and not receipt.get("syntax_errors")
     assert "fixture collection failure must stay private" not in response.text
     assert model_wire["used"] == ["plan", "list_files", "grep", "read_file", "write_file", "run_tests"]
-    print("Real isolated pytest collection failure blocked without syntax repair or raw output")
+    assert observed == [(2, b"FORGE_PINNED_PYTEST_EXIT=2\n")]
+    print("Real isolated pytest exit 2 blocked without syntax repair or raw output")
 
 
 @pytest.mark.skipif(os.getenv("FORGE_CODING_BROWSER") != "1", reason="requires npm ci and Chrome")
