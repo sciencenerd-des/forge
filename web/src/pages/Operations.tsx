@@ -213,7 +213,7 @@ export function Runs({ goals, names, runs, disabled }: ActivityProps & { runs: F
       <Alert>{runs.error && 'Run data unavailable. Displayed snapshots may be stale.'}</Alert>
       {runs.data?.map((r) => (
         <Run
-          key={r.project_id + '-' + r.id + '-' + r.pid}
+          key={r.project_id + '-' + r.id}
           run={r}
           refresh={runs.refresh}
           disabled={disabled || !!runs.error}
