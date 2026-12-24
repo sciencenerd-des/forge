@@ -8,6 +8,22 @@ import argparse
 import os
 
 
+def _cmd_tools(args: argparse.Namespace) -> int:
+    """Show the built-in tool contract without running tools or loading credentials."""
+    import json
+
+    from forge_pge.forge_runtime.tool_catalog import tool_manifest
+
+    manifest = tool_manifest()
+    if args.json:
+        print(json.dumps({"version": 1, "tools": manifest}, indent=2))
+    else:
+        for item in manifest:
+            visibility = "model menu" if item["advertised"] else "legacy only"
+            print(f"{item['signature']} [{item['capability']}; {visibility}]\n  {item['description']}")
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     """Run the autonomy loop (attached, or detached with --detached)."""
     from forge_pge import run_pge
@@ -107,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("verify-demo", help="try the offline verification demo").set_defaults(
         func=_cmd_verify_demo
     )
+
+    pt = sub.add_parser("tools", help="inspect built-in coding tool contracts (read-only)")
+    pt.add_argument("--json", action="store_true", help="print the machine-readable manifest")
+    pt.set_defaults(func=_cmd_tools)
 
     args = p.parse_args(argv)
     return args.func(args)

@@ -1,0 +1,92 @@
+# Forge: local-first personal coding agent
+
+## Product direction
+
+Forge already has a PGE execution and independent verification engine, durable
+checkpoints, role-aware providers, project sandboxes, and a React/FastAPI console.
+Repo Watch (draft #23) adds scheduled read-only Git receipts and a bounded local
+explanation UI. Build on those mechanisms rather than adding a second agent
+runtime or importing unrelated app stacks. The first user journey is:
+
+> Ask Forge to watch a repository → identify an issue → investigate → prepare a
+> tested isolated fix → inspect its evidence and proposed diff → approve release.
+
+The first slice must stay local, with no automatic fallback to a cloud model.
+Muse Glimmer 1.5 through Unsloth remains a user-selected local backend. The
+server-loaded context window and Forge's per-request budget are distinct. If the
+server, device, independent verifier or sandbox is unavailable, the task should
+report a deferred or blocked state rather than a fabricated completion.
+
+## Lessons from comparable products (official sources, reviewed 2026-12-23)
+
+| Source | Mechanism worth adapting | Forge approach |
+| --- | --- | --- |
+| [DeepSeek Harness architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) / [product](https://www.deepseek.com/en/harness/) | Composable services, typed events, plugins and visible execution trajectories. | Start with an explicit typed built-in capability contract; then scoped extension manifests, auditable lifecycle hooks, replayable events. Do not permit arbitrary package execution by default. |
+| [Pi agent harness](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md), [session format](https://docs.pi.dev/latest/session-format), [compaction reference](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/compaction.md) | Small coherent coding-tool set, extensibility, durable branchable sessions, compact projections instead of rewriting history. | Use the existing executor/verification engine; separate exact read/write/edit from shell; unify tool contracts; then add append-only session events and a reconstructable context projection. |
+| [Grok Bot](https://grok.com/news/introducing-grok-bot) | Role-oriented assistants and teachable routines. | Independent task roles, user-owned routines, separately scoped permissions. |
+| [Claude Duet](https://claude.com/resources/articles/claude-duet-waitlist-lifted) | Task-centric interface, cross-channel continuity and user control of delegated work. | Persistent task inbox, approvals and explicit user handoff. |
+| [OpenAI Dots](https://openai.com/index/introducing-dots/) | Personal context and delegated execution. | Provenance-linked editable memory, bounded background tasks and distinct execution devices. |
+| [Anthropic long-running agent harness research](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents) | Durable handoffs, resumable progress and testing. | Continue to anchor completion in independent tests instead of model narration. |
+
+These are design patterns, not upstream code imports or feature-parity claims.
+
+## Milestones (engineering estimates, not release promises)
+
+1. **Week 1: trustworthy harness.** Consolidate the coding tool contract. Validate
+   before invoking tools. Keep core provider schemas compatible and retain a
+   small tool menu. Add durable session lineage; persist original events and
+   compute compact context separately. Prove interrupted/resumed task evidence.
+2. **Week 2: operator experience.** Chat-first tasks inbox, cancellation, live
+   evidence timeline and approval decisions bound to exact action previews.
+3. **Weeks 3–4: personal context.** User-editable memory with provenance and
+   expiry. Read-only scheduled work and digest receipts; no silent schedule or
+   external notification without explicit settings. Separate policy from memory.
+4. **Week 5: specialists.** Session-scoped planner, coding worker and evaluator;
+   separate workspaces and serialized access to one local model on constrained
+   hardware. Enforce resource budgets and explicit handoff with receipts.
+5. **Weeks 6–7: connectors and channels.** GitHub and local files first, then
+   explicitly scoped read-only email/calendar, MCP and browser handoff. No blanket
+   credentials or plugin installation. Remote access is off by default.
+6. **Week 8: desktop beta.** Seven-day synthetic repo trial; no duplicate scheduled
+   jobs after restart, unauthorized writes or claims without independent evidence.
+   Measure cancellation, resource usage, latency, offline recovery and approvals.
+
+## Implemented first coding-tool contract slice
+
+The executor's old response schema listed four tool names even though its prompt
+and dispatcher contained more. `forge tools --json` now exports a versioned
+machine-readable built-in manifest without loading the model, database or tools.
+The same typed model menu feeds the structured-response grammar and prompt.
+Parameter validation happens before alignment checks or sandbox setup, including
+strict boolean handling, bounded timeouts and ordered exact-edit inputs. The
+provider envelope is unchanged (`strict: false` with a tool-name enum); the
+runtime validates tool-specific parameters. Existing local JSON compatibility
+aliases remain supported. The network/dependency, standalone bash alias, scratch notebook and memory helpers are listed
+separately as legacy dispatch operations, not promoted into the constrained
+model menu. This inventory is **not a permission grant**; runtime access policy
+is still enforced by existing handlers and the selected workspace. A permitted
+shell command remains arbitrary code inside its sandbox; this change does not
+make container networking offline or make explicitly opted-in host execution safe.
+
+Exact-edit guards now refuse incomplete or lossy reads rather than replacing a
+large file with a truncated prefix. Lossy/binary reads also block the overwrite precondition. Batch edits remain all-or-none on validation
+failure. The write guard inspects the actual selected workspace instead of its
+potentially stale host mirror. Legacy grep/glob inspect the selected workspace
+and reject absolute/parent paths; searches resolve explicit paths in the selected workspace. Model-driven shell commands and shell-shaped
+`run_command` now require the same explicit host opt-in as argv execution. No third-party dynamic plugins, session tree,
+automatic compaction persistence, new network permissions, or live model
+compatibility claims are included in this first change. The next typed plugin
+work should add runtime capability decisions and action-bound approval receipts,
+not automatically enable the rest of the manifest for a model.
+
+Verify offline (no API key, paid model or Docker required for the CLI inventory):
+
+```sh
+forge tools
+forge tools --json
+pytest tests/regression/test_coding_tool_contract.py -q
+```
+
+An actual Unsloth/Muse coding run and real container edit test remain separate
+acceptance gates. The previous Repo Watch live UI result verified explanation
+budget/reasoning controls, not a general coding-agent or model-tool trial.

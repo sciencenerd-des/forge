@@ -13,8 +13,9 @@ from forge_pge.forge_runtime.llm import executor_llm, EXECUTOR_SCHEMA, extract_j
 from forge_pge.app.database import SessionLocal
 from forge_pge.app.services import MemoryService
 from forge_pge.engine.runtime import project_workspace
-from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry
-from forge_pge.forge_runtime.sandbox import get_workspace
+from forge_pge.forge_runtime.tools import ToolContext, ToolRequest, default_registry, host_execution_allowed
+from forge_pge.forge_runtime.sandbox import ContainerSandbox, get_workspace
+from forge_pge.forge_runtime.tool_catalog import tool_prompt, validate_tool_call
 
 _SAFE_GIT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}^~:+-]*$")
 
@@ -400,20 +401,9 @@ RUNTIME TOOL STATE:
 {feedback_str}Your goal:
 Perform the specific 'Next Step' required to achieve this task. Use your tools to perform the work.
 AGENTIC CODING TOOLKIT (arguments shown; call exactly one per JSON block):
-CORE (use these for almost everything):
-- edit_file(path, old_string, new_string, replace_all=false): PREFERRED for code changes — replace ONE exact unique snippet (or every occurrence with replace_all=true for renames). NEVER rewrite a whole file to change part of it. old_string must be copied verbatim (whitespace included).
-- multi_edit(path, edits=[{{old_string, new_string}}]): apply SEVERAL edits to one file in ONE call (atomic — all or nothing). Use when changing multiple spots; saves round-trips.
-- write_file(path, content): create a NEW file only (modify existing files with edit_file).
-- read_file(path): read a file before editing it.
-- install_deps(packages=[...], manager="pip"): install dependencies the RIGHT way — pip installs into a project .venv (every later command/test sees them automatically), or manager="npm"/"brew"/"cargo". USE THIS for dependencies; never run raw `pip install` (the host has no `pip`, only a venv).
-- bash(command, timeout_seconds=120): real shell — pipes, &&, redirects, globs. `python`/`pip`/`python3` resolve to the project .venv. Use for builds, running tests, git, file ops.
-- grep(pattern, path="."): regex content search across files.
-- glob(pattern): find files by pattern, e.g. "**/*.py".
-ON-DEMAND (only when needed):
-- list_files(path="."), search_text(query, path="."), run_command(argv-array, timeout_seconds=120)
-- git_diff(ref="HEAD", path=""): see what changed (your last edit + the ratchet's reverts) — use when a change unexpectedly failed or was reverted.
-- fetch_doc(url): fetch + permanently cache library/API docs — use instead of guessing an API.
-- browser_fetch(url), notebook_cell(...) for scratch experiments (never counts as evidence).
+{tool_prompt()}
+Use the smallest matching tool and read before editing. Tool descriptions do not grant
+permission to bypass sandbox, approval or network policy.
 Verification evidence is recorded automatically from actual tool results. You
 cannot create evidence records directly.
 
@@ -563,7 +553,12 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
 
         elif msg_type == "tool_call":
             tool_name = data.get("name")
-            args = _normalize_tool_arguments(tool_name, data.get("arguments", {}))
+            try:
+                args = validate_tool_call(tool_name, data.get("arguments", {}))
+            except ValueError as error:
+                messages.append({"role": "assistant", "content": response_raw})
+                messages.append({"role": "user", "content": f"Tool request rejected: {error}. Correct it and retry."})
+                continue
             tools_executed.append(tool_name)
             try:
                 import hashlib as _hl
@@ -592,34 +587,31 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
             # prompt alone could not achieve (whole-file rewrites perturbed
             # working code 18x in one run). A genuine new file is allowed.
             _precond_block = None
-            if tool_name == "write_file":
-                _wp = str(args.get("path", ""))
-                _abs = os.path.join(workspace, _wp) if not os.path.isabs(_wp) else _wp
-                if os.path.isfile(_abs) and os.path.getsize(_abs) > 0:
-                    _new_lines = (args.get("content") or "").splitlines()
-                    try:
-                        _old_lines = open(_abs, encoding="utf-8", errors="ignore").read().splitlines()
-                    except Exception:
-                        _old_lines = []
-                    _shared = len(set(_old_lines) & set(_new_lines))
-                    _overlap = _shared / max(len(_old_lines), 1)
-                    # >40% shared lines => this is an edit dressed as a rewrite.
-                    # BUT: a small source file (a stub the executor is meant to
-                    # replace) or a path already blocked once is honored as an
-                    # intentional overwrite — small models only ever emit
-                    # write_file and deadlock forever against a hard block
-                    # (observed: omnicoder retried main.cpp 4x, T7 never moved).
-                    _small_file = len(_old_lines) <= 120
-                    _seen_before = _abs in _WRITE_BLOCK_SEEN
-                    if _overlap > 0.4 and not (_small_file or _seen_before):
-                        _WRITE_BLOCK_SEEN.add(_abs)
-                        _precond_block = (f"PRECONDITION_FAIL: write_file on existing '{_wp}' shares "
-                            f"{int(_overlap*100)}% of its lines with the current file — this is an "
-                            "EDIT, not a new file. Use edit_file(path, old_string, new_string) to "
-                            "change only the wrong lines. (To intentionally replace a file, bash `rm` it first.)")
-                    elif _overlap > 0.4:
-                        print(f"📝 write_file overwrite ALLOWED for '{_wp}' "
-                              f"({'small file' if _small_file else 'repeated intent'}) — honoring rewrite.")
+            if tool_name == "write_file" and not _alignment_blocks_tool(tool_name, alignment):
+                try:
+                    precondition_sandbox = get_workspace(project_id, workspace)
+                    _wp = args["path"]
+                    if precondition_sandbox.is_file(_wp):
+                        precondition_read = default_registry().execute(
+                            ToolContext(workspace=Path(workspace), sandbox=precondition_sandbox,
+                                        allow_write=False, allow_shell=False, allow_network=False),
+                            ToolRequest("read_file", {"path": _wp}),
+                        )
+                        if (not precondition_read.ok or precondition_read.truncated
+                                or "\ufffd" in precondition_read.data.get("content", "")
+                                or "\x00" in precondition_read.data.get("content", "")):
+                            _precond_block = "PRECONDITION_FAIL: existing file could not be read completely and losslessly; use a bounded patch in the sandbox."
+                        else:
+                            _old_lines = precondition_read.data.get("content", "").splitlines()
+                            _new_lines = args["content"].splitlines()
+                            _overlap = len(set(_old_lines) & set(_new_lines)) / max(len(_old_lines), 1)
+                            _key = (project_id, _wp)
+                            if _overlap > 0.4 and len(_old_lines) > 120 and _key not in _WRITE_BLOCK_SEEN:
+                                _WRITE_BLOCK_SEEN.add(_key)
+                                _precond_block = ("PRECONDITION_FAIL: write_file resembles an edit. "
+                                                  "Use edit_file(path, old_string, new_string).")
+                except Exception:
+                    _precond_block = "PRECONDITION_FAIL: selected workspace unavailable or path invalid."
             if _precond_block is not None:
                 tool_result = json.dumps({"status": "error", "message": _precond_block})
                 print(f"🚧 {_precond_block[:90]}")
@@ -652,6 +644,11 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         if not _rd.ok:
                             tool_result = json.dumps({"status": "error",
                                 "message": f"edit_file: cannot read {_path}: {_rd.error}"})
+                        elif (_rd.truncated or "\ufffd" in _rd.data.get("content", "")
+                              or "\x00" in _rd.data.get("content", "")):
+                            tool_result = json.dumps({"status": "error", "message":
+                                "edit_file refused an incomplete or lossy read. NO changes applied; "
+                                "use a bounded exact patch in the sandbox instead."})
                         else:
                             _content = _rd.data.get("content", "")
                             _cnt = _content.count(_old) if _old else 0
@@ -695,6 +692,11 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         if not _rd.ok:
                             tool_result = json.dumps({"status": "error",
                                 "message": f"multi_edit: cannot read {_path}: {_rd.error}"})
+                        elif (_rd.truncated or "\ufffd" in _rd.data.get("content", "")
+                              or "\x00" in _rd.data.get("content", "")):
+                            tool_result = json.dumps({"status": "error", "message":
+                                "multi_edit refused an incomplete or lossy read. NO changes applied; "
+                                "use a bounded exact patch in the sandbox instead."})
                         else:
                             _c = _rd.data.get("content", ""); _err = None
                             for _i, _e in enumerate(_edits):
@@ -791,6 +793,8 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         record_tool_msg("install_deps", tool_result[:200])
 
                     elif tool_name == "bash":
+                        if not isinstance(sandbox, ContainerSandbox) and not host_execution_allowed():
+                            raise ValueError("host command execution is disabled; explicit opt-in is required")
                         # Real shell (pipes, redirects, &&, globs) — the
                         # registry run_command is argv-only. Sandboxed to the
                         # workspace; output recorded as test-run evidence.
@@ -818,36 +822,40 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                             _dbb.close()
 
                     elif tool_name == "grep":
-                        # Content search by regex (ripgrep if present, else python).
-                        import subprocess as _gsp
-                        _pat = args.get("pattern", ""); _gp = str(args.get("path", "."))
-                        try:
-                            _rg = _gsp.run(["rg", "-n", "--no-heading", "-S", _pat, _gp],
-                                           capture_output=True, text=True, timeout=30, cwd=workspace)
-                            _out = _rg.stdout
-                        except FileNotFoundError:
-                            _gg = _gsp.run(["/bin/bash", "-lc",
-                                f"grep -rn -E {json.dumps(_pat)} {json.dumps(_gp)} 2>/dev/null"],
-                                capture_output=True, text=True, timeout=30, cwd=workspace)
-                            _out = _gg.stdout
-                        except Exception as _ge:
-                            _out = f"grep error: {_ge}"
-                        tool_result = json.dumps({"status": "success",
-                            "matches": (_out or "(no matches)")[:6000]})
+                        context = ToolContext(workspace=Path(workspace), sandbox=sandbox,
+                                              allow_write=False, allow_shell=False, allow_network=False)
+                        result = default_registry().execute(context, ToolRequest("search_text", {
+                            "query": args["pattern"], "path": args.get("path", "."),
+                        }))
+                        tool_result = json.dumps(result.to_dict())
                         record_tool_msg("grep", tool_result[:200])
 
                     elif tool_name == "glob":
-                        # Find files by glob pattern, relative to the workspace.
-                        _pat = args.get("pattern", "**/*")
-                        try:
-                            _hits = sorted(str(q.relative_to(workspace))
-                                           for q in Path(workspace).glob(_pat) if q.is_file())[:300]
-                            tool_result = json.dumps({"status": "success", "files": _hits})
-                        except Exception as _gle:
-                            tool_result = json.dumps({"status": "error", "message": f"glob: {_gle}"})
+                        from pathlib import PurePosixPath
+                        pattern = args.get("pattern", "**/*")
+                        if PurePosixPath(pattern).is_absolute() or ".." in PurePosixPath(pattern).parts:
+                            raise ValueError("glob pattern must stay in the workspace")
+                        entries = sandbox.list_files(".", limit=2000)
+                        nested_pattern = pattern[3:] if pattern.startswith("**/") else None
+                        hits = []
+                        truncated = len(entries) == 2000
+                        for entry in entries:
+                            p = PurePosixPath(entry)
+                            if not (p.match(pattern) or (nested_pattern and p.match(nested_pattern))):
+                                continue
+                            if not sandbox.is_file(entry):
+                                continue
+                            if len(hits) == 300:
+                                truncated = True
+                                break
+                            hits.append(entry)
+                        tool_result = json.dumps({"status": "success", "files": hits,
+                                                  "truncated": truncated})
                         record_tool_msg("glob", tool_result[:200])
 
                     elif tool_name == "run_command" and _shellish_run_command(args):
+                        if not isinstance(sandbox, ContainerSandbox) and not host_execution_allowed():
+                            raise ValueError("host command execution is disabled; explicit opt-in is required")
                         # The model handed run_command a SHELL line (pipes, >,
                         # ;, $(), &&) — the argv-only registry tool would mangle
                         # it. Run it through a real shell, like the bash tool.

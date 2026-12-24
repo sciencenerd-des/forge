@@ -222,6 +222,21 @@ def search_text(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         raise ValueError("query must contain 1-500 characters")
     if context.sandbox is not None:
         rel = str(arguments.get("path", "."))
+        relative_path = Path(rel)
+        if relative_path.is_absolute() or ".." in relative_path.parts:
+            raise ValueError("search path must stay in the workspace")
+        from forge_pge.forge_runtime.sandbox import ContainerSandbox, HostWorkspace
+
+        # Resolve explicit paths within the actual workspace, not its host mirror;
+        # in particular rg would otherwise follow a supplied symlink to /etc.
+        if isinstance(context.sandbox, HostWorkspace):
+            rel = str(_workspace_path(context, rel, must_exist=True).relative_to(context.workspace))
+        elif isinstance(context.sandbox, ContainerSandbox):
+            resolved = context.sandbox.run(["realpath", "--", rel], timeout=context.timeout_seconds)
+            target = resolved.stdout.strip()
+            if resolved.returncode != 0 or not (target == "/workspace" or target.startswith("/workspace/")):
+                raise ValueError("search path escapes or cannot be resolved in the workspace")
+            rel = target
         command = ["rg", "--json", "--max-count", "100", "--", query, rel]
         sandbox_result = context.sandbox.run(command, timeout=context.timeout_seconds)
         stdout, truncated = _bounded_text(sandbox_result.stdout, context.max_output_bytes)
