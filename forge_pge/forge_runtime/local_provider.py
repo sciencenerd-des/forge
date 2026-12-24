@@ -149,12 +149,14 @@ class LocalProvider:
         return content
 
 
-_binding: LocalProvider | None = None
+_BINDING_PENDING = object()
+_binding: LocalProvider | object | None = None
 _lock = threading.Lock()
 
 
 def active_local_provider() -> LocalProvider | None:
-    return _binding
+    binding = _binding
+    return binding if isinstance(binding, LocalProvider) else None
 
 
 @contextmanager
@@ -169,7 +171,14 @@ def bind_local_provider(provider: LocalProvider):
     with _lock:
         if _binding is not None:
             raise LocalProviderError("A local provider is already bound")
+        _binding = _BINDING_PENDING
+    try:
         provider.verify_model(require_loaded=True)
+    except BaseException:
+        with _lock:
+            _binding = None
+        raise
+    with _lock:
         _binding = provider
     try:
         yield provider

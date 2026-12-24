@@ -216,7 +216,7 @@ def _test(scope, baseline, files, digest, attempt, checkpoint):
     evidence_scope = {**scope, "run_id": run_id, "approval_digest": digest,
                       "candidate_sha256": review._sha(candidate), "attempt": attempt}
     code, marker, identity = review.run_review_tests(evidence_scope, candidate, checkpoint)
-    if code not in (0, 1) or marker != f"FORGE_PINNED_PYTEST_EXIT={code}\n".encode():
+    if code not in (0, 1, 2) or marker != f"FORGE_PINNED_PYTEST_EXIT={code}\n".encode():
         raise Rejected("Test process outcome unconfirmed")
     patch = review.compare_archives(baseline, candidate, evidence_scope, identity)
     if ([change["path"] for change in patch["changes"]] != [scope["coding"]["target"]]
@@ -293,7 +293,14 @@ def _loop(scope, baseline, files, digest, key, checkpoint):
             checks.append({"name": f"Pinned pytest attempt {len(checks) + 1}", "exit_code": code})
             if code == 0 or len(checks) == LIMITS["tests"]:
                 break
-            outcome = {"pytest_exit": code, "result": "Tests failed. Read the module and fix the candidate."}
+            outcome = {
+                "pytest_exit": code,
+                "result": (
+                    "Pytest hit a syntax or collection error. Read the module and fix the candidate."
+                    if code == 2
+                    else "Tests failed. Read the module and fix the candidate."
+                ),
+            }
         if name in ("plan", "list_files", "run_tests") or (name == "read_file" and args["path"] == "SPEC.md"):
             pinned_feedback[name] = outcome
         # Preserve the immutable goal and the last complete tool pair. This
