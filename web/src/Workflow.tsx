@@ -11,7 +11,7 @@ const stages = [
 
 // A request in flight is not a durable launch. Only a saved claim or receipt
 // advances the diagram past approval. A blocked receipt can have no process evidence.
-function describe(task: InboxTask) {
+function describe(task: InboxTask, codingChecked: boolean) {
   const { state, receipt, recoverable } = task
   switch (state) {
     case 'complete':
@@ -28,8 +28,10 @@ function describe(task: InboxTask) {
         tone: recoverable ? 'halt' : 'live',
         notes: ['Saved', 'Granted', recoverable ? 'Recoverable' : 'Claimed', 'Waiting'],
       }
-    case 'approved':
-      return { current: 2, tone: 'focus', notes: ['Saved', 'Granted', 'Ready', '—'] }
+    case 'approved': {
+      const note = task.sandbox?.coding ? (codingChecked ? 'Checked' : 'Check needed') : 'Ready'
+      return { current: 2, tone: 'focus', notes: ['Saved', 'Granted', note, '—'] }
+    }
     case 'pending':
       return { current: 1, tone: 'focus', notes: ['Saved', 'Needed', '—', '—'] }
     default:
@@ -44,8 +46,16 @@ const strands = Array.from({ length: 11 }, (_, i) => {
   return `M0 32 C 18 ${32 + offset}, 30 ${63 + offset}, 50 32 S 82 ${32 - offset}, 100 32`
 })
 
-export default function Workflow({ task, stale = false }: { task?: InboxTask; stale?: boolean }) {
-  const snapshot = task && describe(task)
+export default function Workflow({
+  task,
+  stale = false,
+  codingChecked = false,
+}: {
+  task?: InboxTask
+  stale?: boolean
+  codingChecked?: boolean
+}) {
+  const snapshot = task && describe(task, codingChecked)
   const current = snapshot?.current
   return (
     <ol

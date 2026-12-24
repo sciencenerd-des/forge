@@ -412,6 +412,7 @@ SNAKE = Path(__file__).parent / "fixtures" / "snake"
 GOAL = "Build a Python Snake game with movement, food, growth, collisions, restart and score."
 MODEL = "fixture/Snake"
 KEY = "synthetic-coding-fixture-key"
+CHECK_DAEMON = inbox.coding._check_daemon
 CODING_HEADERS = {**HEADERS, "X-Forge-Unsloth": KEY}
 
 
@@ -433,7 +434,8 @@ def model_wire(monkeypatch):
 
     from forge_pge.forge_runtime import local_provider
 
-    state = dict(mode="", used=[], requests=[], entered=Event(), release=Event())
+    state = dict(mode="", used=[], requests=[], counted=[], generated=[], model=MODEL,
+                 entered=Event(), release=Event(), second_count=Event())
     fixture = (SNAKE / "first_candidate.txt").read_text()
 
     class Handler(BaseHTTPRequestHandler):
@@ -452,24 +454,37 @@ def model_wire(monkeypatch):
 
         def do_GET(self):
             assert self.path == "/v1/models"
-            assert self.headers["Authorization"] == "Bearer " + KEY
             state["requests"].append(self.path)
-            self.send_json({"data": [{"id": MODEL, "loaded": state["mode"] != "unloaded"}]})
+            if self.headers["Authorization"] != "Bearer " + KEY:
+                self.send_response(401)
+                self.end_headers()
+                return
+            model = "wrong-loaded-id" if state["mode"] == "wrong-id" else state["model"]
+            self.send_json({"data": [{"id": model, "loaded": state["mode"] != "unloaded"}]})
 
         def do_POST(self):
             assert self.headers["Authorization"] == "Bearer " + KEY
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             assert KEY.encode() not in raw
             req = json.loads(raw)
-            assert req["model"] == MODEL and req["enable_tools"] is False
+            assert req["model"] == state["model"] and req["enable_tools"] is False
             state["requests"].append(self.path)
             mode = state["mode"]
             if self.path == "/v1/chat/count_tokens":
-                assert req["reserve_output_tokens"] == req["max_tokens"]
-                self.send_json({"model": MODEL, "input_tokens": 256,
+                assert req.pop("reserve_output_tokens") == req["max_tokens"] == 4096
+                state["counted"].append(req)
+                if mode in {"hold-count", "race", "timeout"}:
+                    state["entered"].set()
+                    if len(state["counted"]) == 2:
+                        state["second_count"].set()
+                    state["release"].wait(8)
+                self.send_json({"model": "other" if mode == "wrong-count-id" else state["model"],
+                                "input_tokens": {"bad-count": "256", "request-limit": 8193}.get(mode, 256),
                                 "context_length": 1024 if mode == "budget" else 16384})
                 return
             assert self.path == "/v1/chat/completions"
+            assert req == state["counted"][-1]
+            state["generated"].append(req)
             messages = req["messages"]
             assert json.loads(messages[1]["content"]) == {"goal": GOAL, "target": "snake.py"}
             step = len(state["used"])
@@ -502,7 +517,7 @@ def model_wire(monkeypatch):
             if step == 4 and mode == "echo":
                 args["content"] += KEY
             state["used"].append(name)
-            self.send_json({"model": "wrong" if mode == "wrong" else MODEL, "choices": [
+            self.send_json({"model": "wrong" if mode in {"wrong", "race"} else state["model"], "choices": [
                 {"finish_reason": "stop", "message": {"content": json.dumps({"name": name, "arguments": args})}}]})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -518,14 +533,15 @@ def model_wire(monkeypatch):
             thread.join(2)
 
 
-def snake_task(repo, *, approve=True):
+def snake_task(repo, *, approve=True, model=MODEL, reasoning=None):
     snake_checkout(repo)
     client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 42000))
     sid = str(uuid4())
     assert client.post("/inbox/sessions", headers=HEADERS, json={
         "id": sid, "title": GOAL, "project_id": "fixture"}).is_success
     tasks = f"/inbox/sessions/{sid}/tasks"
-    options = {"id": str(uuid4()), "action": inbox.coding.ACTION, "model": MODEL, "target": "snake.py"}
+    options = {"id": str(uuid4()), "action": inbox.coding.ACTION, "model": model,
+               "reasoning": reasoning, "target": "snake.py"}
     response = client.post(tasks, headers=HEADERS, json=options)
     assert response.is_success, response.text
     task = response.json()
@@ -540,12 +556,13 @@ def snake_task(repo, *, approve=True):
 
 @pytest.fixture
 def offline_coding(setup_inbox, monkeypatch, model_wire):
+    monkeypatch.setattr(inbox.coding, "_check_daemon", lambda: None)
     monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
     monkeypatch.setattr(inbox.coding.review, "run_review_tests", lambda *_: pytest.fail("unexpected Docker"))
     return setup_inbox[2]
 
 
-@pytest.mark.parametrize("mode", ["budget", "unloaded", "wrong", "traversal", "shell", "test-write", "echo"])
+@pytest.mark.parametrize("mode", ["wrong", "traversal", "shell", "test-write", "echo"])
 def test_coding_rejects_unapproved_model_behavior(offline_coding, model_wire, mode):
     client, endpoint, body = snake_task(offline_coding)
     model_wire["mode"] = mode
@@ -554,11 +571,120 @@ def test_coding_rejects_unapproved_model_behavior(offline_coding, model_wire, mo
     receipt = result.json()["receipt"]
     assert receipt["status"] == "blocked" and not receipt.get("review")
     assert KEY not in result.text
-    if mode in {"budget", "unloaded"}:
-        assert not model_wire["used"]
     calls = model_wire["requests"].copy()
     assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json() == result.json()
     assert model_wire["requests"] == calls
+
+
+def _saved_coding_task(client, endpoint):
+    return client.get(endpoint.rsplit("/", 1)[0], headers=HEADERS).json()[0]
+
+
+def _assert_unused_approval(client, endpoint):
+    task = _saved_coding_task(client, endpoint)
+    assert task["state"] == "approved" and task["claimed_at"] is None and task["receipt"] is None
+
+
+@pytest.mark.parametrize(("mode", "status", "message"), [
+    ("bad-key", 424, "rejected the local key"),
+    ("budget", 409, "exceed the available budget"),
+    ("request-limit", 409, "limit 12288"),
+    ("unloaded", 424, "not explicitly reported loaded"),
+    ("wrong-id", 424, "missing or ambiguous"),
+    ("wrong-count-id", 424, "did not identify the exact approved model"),
+    ("bad-count", 424, "exact prompt count and effective context"),
+    ("daemon", 424, "Local Docker is unavailable"),
+    ("missing-image", 424, "approved local sandbox image is unavailable"),
+    ("changed-image", 409, "local sandbox image changed"),
+    ("timeout", 504, "timed out"),
+])
+def test_preflight_failures_leave_approval_unused(offline_coding, model_wire, monkeypatch, mode, status, message):
+    client, endpoint, body = snake_task(offline_coding)
+    model_wire["mode"] = mode
+    if mode == "daemon":
+        monkeypatch.setattr(inbox.coding, "_check_daemon", CHECK_DAEMON)
+        monkeypatch.setattr(inbox.coding.sandbox, "docker_base", lambda: None)
+    if mode == "changed-image":
+        monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "d" * 64)
+    if mode == "missing-image":
+        def unavailable():
+            raise inbox.coding.sandbox.ScopeUnavailable("Fixture removed image")
+        monkeypatch.setattr(inbox.coding.sandbox, "local_image", unavailable)
+    if mode == "timeout":
+        monkeypatch.setattr(inbox.coding, "PREFLIGHT_SECONDS", 1)
+    headers = ({**CODING_HEADERS, "X-Forge-Unsloth": "wrong-fixture-key"}
+               if mode == "bad-key" else CODING_HEADERS)
+    for route in ("preflight", "code"):
+        reply = client.post(endpoint + "/" + route, headers=headers, json=body)
+        assert reply.status_code == status, reply.text
+        assert message in reply.json()["detail"] and KEY not in reply.text
+        assert reply.headers["Cache-Control"] == "no-store"
+        _assert_unused_approval(client, endpoint)
+    assert not model_wire["generated"]
+    if mode.endswith("image"):
+        assert not model_wire["requests"]
+
+
+def test_preflight_counts_exact_muse_body_and_launch_rechecks(offline_coding, model_wire):
+    model = inbox.coding.local.MUSE_MODEL_ID + ":fixture"
+    model_wire["model"] = model
+    client, endpoint, body = snake_task(offline_coding, model=model, reasoning="high")
+    assert client.post(endpoint + "/preflight", headers=HEADERS, json=body).status_code == 400
+    assert client.post(endpoint + "/preflight", headers=CODING_HEADERS,
+                       json={"digest": "0" * 64}).status_code == 409
+    checked = client.post(endpoint + "/preflight", headers=CODING_HEADERS, json=body)
+    assert checked.json() == {**body, "input_tokens": 256, "output_reserve": 4096,
+                              "model_context": 16384, "request_limit": 12288}
+    first, = model_wire["counted"]
+    assert first["reasoning_effort"] == "high" and first["temperature"] == 1.0
+    assert not model_wire["generated"]
+    _assert_unused_approval(client, endpoint)
+
+    model_wire["mode"] = "unloaded"
+    assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).status_code == 424
+    _assert_unused_approval(client, endpoint)
+    model_wire["mode"] = "wrong"
+    result = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
+    assert result.json()["receipt"]["status"] == "blocked"
+    assert model_wire["generated"] == [first] and model_wire["counted"] == [first, first]
+    assert client.post(endpoint + "/preflight", headers=CODING_HEADERS, json=body).status_code == 409
+    assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json() == result.json()
+    assert len(model_wire["generated"]) == 1
+
+
+@pytest.mark.parametrize(("route", "interrupt"), [("preflight", "revoke"), ("code", "revoke"), ("code", "expire")])
+def test_preflight_race_leaves_no_claim(offline_coding, model_wire, monkeypatch, route, interrupt):
+    client, endpoint, body = snake_task(offline_coding)
+    model_wire["mode"] = "hold-count"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, endpoint + "/" + route, headers=CODING_HEADERS, json=body)
+        assert model_wire["entered"].wait(5)
+        _assert_unused_approval(client, endpoint)
+        if interrupt == "revoke":
+            assert client.post(endpoint + "/revoke", headers=HEADERS, json=body).is_success
+        else:
+            monkeypatch.setattr(inbox, "now", lambda: "2999-01-01T00:00:00.000000+00:00")
+        model_wire["release"].set()
+        reply = pending.result(7)
+    assert reply.status_code == 409 and interrupt in reply.json()["detail"].lower()
+    assert _saved_coding_task(client, endpoint)["claimed_at"] is None
+    assert not model_wire["generated"]
+
+
+def test_competing_launches_count_but_only_one_generates(offline_coding, model_wire):
+    client, endpoint, body = snake_task(offline_coding)
+    model_wire["mode"] = "race"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(client.post, endpoint + "/code", headers=CODING_HEADERS, json=body)
+                    for _ in range(2)]
+        assert model_wire["second_count"].wait(5)
+        _assert_unused_approval(client, endpoint)
+        crowded = client.post(endpoint + "/preflight", headers=CODING_HEADERS, json=body)
+        assert crowded.status_code == 429
+        model_wire["release"].set()
+        assert all(attempt.result(7).is_success for attempt in attempts)
+    assert len(model_wire["generated"]) == 1
+    assert _saved_coding_task(client, endpoint)["state"] == "complete"
 
 
 def test_coding_approval_route_and_project_binding(offline_coding, model_wire):
@@ -624,8 +750,11 @@ def assert_snake_receipt(repo, record, model_wire):
 def test_real_docker_inbox_snake(setup_inbox, model_wire):
     repo = setup_inbox[2]
     client, endpoint, body = snake_task(repo)
+    checked = client.post(endpoint + "/preflight", headers=CODING_HEADERS, json=body)
+    assert checked.is_success and not model_wire["generated"], checked.text
     response = client.post(endpoint + "/code", headers=CODING_HEADERS, json=body)
     assert response.is_success, response.text
+    assert model_wire["counted"][:2] == [model_wire["generated"][0]] * 2
     assert_snake_receipt(repo, response.json(), model_wire)
     assert client.post(endpoint + "/code", headers=CODING_HEADERS, json=body).json() == response.json()
 
@@ -653,6 +782,7 @@ def test_coding_browser(setup_inbox, monkeypatch, model_wire):
         control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
     docker = os.getenv("FORGE_REAL_DOCKER_TESTS") == "1"
     if not docker:
+        monkeypatch.setattr(inbox.coding, "_check_daemon", lambda: None)
         monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
         monkeypatch.setattr(inbox.coding.sandbox, "docker_base", lambda: None)
     with socket.socket() as listener:

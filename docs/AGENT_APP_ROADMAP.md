@@ -467,6 +467,35 @@ growth, wall and self collision, restart and score. Live Muse generation, GUI
 play and the user's Mac are separate validation. Multi-file changes, richer
 repair diagnostics and independent verification are still planned.
 
+### Coding readiness before the one-shot claim
+
+After approval, enter the local Unsloth key and choose **Check coding readiness**.
+Forge verifies the registered checkout, pinned commit archive, local Docker
+daemon and exact image, then queries the exact loaded model and counts the
+rendered first coding request. The count includes the same sampling and
+reasoning settings used for generation. The request reserves 4,096 output
+tokens and must fit within both the reported effective context and the
+12,288-token request limit. The check sends no generation. It leaves approval
+and the run receipt untouched, including on bad auth, missing count, stale
+scope, unavailable Docker or timeout.
+
+The preview is request-local and never grants launch authority. Launch
+repeats the checks, reuses the exact counted body and snapshot, and atomically
+claims only a current approval for the matching goal, project and digest.
+Revocation, expiry and a competing claim can prevent generation after the
+count. The local daemon and model can still become unavailable after the
+checks. In that case an already committed claim records a blocked result
+rather than replaying. The browser discards the preview on reload or a key
+change. The key is transient and travels only in the same-origin console
+header and the loopback model authorization header.
+
+Next, distinguish a verified Python syntax failure from pytest exit 2, which
+also covers interruption. Use a fixed in-container syntax check and bounded
+structured feedback. Require a new isolated pytest result after repair.
+Keep arbitrary interruption, timeout, no-tests and unknown evidence blocked.
+Stage timings can help diagnose use of the 330-second claim budget without
+retaining prompt or model output.
+
 ## Rust desktop and mobile application track (planned)
 
 **Decision:** build the application host and shared client core in Rust, retaining

@@ -7,10 +7,11 @@ import re
 import socket
 import subprocess
 import tarfile
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 
 from forge_pge.forge_runtime import local_provider as local
 from forge_pge.forge_runtime.context_compactor import compact_messages
@@ -20,6 +21,8 @@ from . import pinned_sandbox as sandbox
 from . import review_artifact as review
 
 ACTION = "sandbox.coding_goal.v1"
+PREFLIGHT_SECONDS = 30
+_PROBES = BoundedSemaphore(2)
 LIMITS = {
     "archive_bytes": 131072, "entries": 16, "file_bytes": 16384,
     "patch_bytes": 49152, "turns": 10, "writes": 3, "tests": 2, "test_seconds": 30,
@@ -46,6 +49,25 @@ class Stopped(RuntimeError):
 
 class Rejected(ValueError):
     """The proposal or evidence exceeded the approval."""
+
+
+class PreflightError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class PreparedRun:
+    baseline: bytes
+    files: dict[str, tuple[bytes, int]]
+    first_body: dict
+    input_tokens: int
+    context: int
+    deadline: float
+
+    def check_deadline(self):
+        _check_deadline(self.deadline)
 
 
 @dataclass(frozen=True)
@@ -78,23 +100,134 @@ class BudgetProvider(local.LocalProvider):
         try:
             self.checkpoint()
             yield
-            self.checkpoint()
         finally:
             done.set()
             watcher.join(timeout=1)
+            self.checkpoint()
 
-    def _request(self, method, path, body=None):
-        if path == "/v1/chat/completions":
-            count = super()._request("POST", "/v1/chat/count_tokens",
-                                     {**body, "reserve_output_tokens": body["max_tokens"]})
-            tokens, window = count.get("input_tokens"), count.get("context_length")
-            if (count.get("model") != self.model_id or type(tokens) is not int or tokens < 1
-                    or type(window) is not int or count.get("fits_context") is False
-                    or tokens + body["max_tokens"] > min(window, LIMITS["request_tokens"])):
-                raise local.LocalProviderError("Exact prompt budget unavailable")
-            self.counts.append(tokens)
-            self.verify_model(require_loaded=True)
-        return super()._request(method, path, body)
+    def count(self, body):
+        self.verify_model(require_loaded=True)
+        try:
+            count = self._request("POST", "/v1/chat/count_tokens",
+                                  {**body, "reserve_output_tokens": body["max_tokens"]})
+        except (local.LocalProviderHTTPError, local.LocalProviderTimeout):
+            raise
+        except local.LocalProviderError:
+            raise PreflightError(424, "Exact token count unavailable or malformed.") from None
+        tokens, context = count.get("input_tokens"), count.get("context_length")
+        fits = count.get("fits_context")
+        if count.get("model") != self.model_id:
+            raise PreflightError(424, "Token count did not identify the exact approved model.")
+        if (type(tokens) is not int or tokens < 1 or type(context) is not int or context < 1
+                or (fits is not None and type(fits) is not bool)):
+            raise PreflightError(424, "An exact prompt count and effective context are required.")
+        window = min(context, LIMITS["request_tokens"])
+        if fits is False or tokens + body["max_tokens"] > window:
+            raise PreflightError(
+                409, f"Prompt and output reserve exceed the available budget "
+                     f"({tokens} + {body['max_tokens']} tokens, limit {window}).")
+        self.verify_model(require_loaded=True)
+        self.counts.append(tokens)
+        return tokens, context
+
+
+def _history(coding):
+    return [{"role": "system", "content": PROMPT},
+            {"role": "user", "content": json.dumps({"goal": coding["goal"], "target": coding["target"]})}]
+
+
+def _completion_body(provider, messages):
+    projected, _ = compact_messages(messages, threshold_tokens=LIMITS["request_tokens"], keep_recent=2)
+    return provider._chat_body(projected, max_tokens=LIMITS["output_tokens"])
+
+
+def _provider(coding, key, checkpoint, timeout):
+    return BudgetProvider(coding["model"], key, timeout, coding["reasoning"], checkpoint)
+
+
+def _check_deadline(deadline):
+    if time.monotonic() >= deadline:
+        raise PreflightError(504, "Coding readiness check timed out. Try checking again.")
+
+
+def _check_daemon():
+    base = sandbox.docker_base()
+    if not base:
+        raise PreflightError(424, "Local Docker is unavailable. Start the local sandbox engine.")
+    try:
+        result = subprocess.run([*base, "version", "--format={{.Server.Version}}"],
+                                env=sandbox._docker_env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except subprocess.TimeoutExpired:
+        raise PreflightError(504, "Local Docker did not respond in time.") from None
+    except OSError:
+        raise PreflightError(424, "Local Docker could not be reached.") from None
+    if result.returncode:
+        raise PreflightError(424, "Local Docker is unavailable. Start the local sandbox engine.")
+
+
+def _check_image(scope):
+    try:
+        image = sandbox.local_image()
+    except sandbox.ScopeTimeout:
+        raise PreflightError(504, "The local sandbox image check timed out.") from None
+    except sandbox.ScopeUnavailable:
+        raise PreflightError(424, "The approved local sandbox image is unavailable.") from None
+    if image != scope["image_id"]:
+        raise PreflightError(409, "The local sandbox image changed. Review and approve a new scope.")
+
+
+def _approved_snapshot(checkout, scope, key):
+    coding = scope["coding"]
+    try:
+        baseline = sandbox.archive_commit(checkout, scope["commit"])
+        actual, files = snapshot(scope, baseline, **{k: coding[k] for k in (
+            "goal_id", "run_id", "goal", "model", "reasoning", "target", "expires_at")})
+    except (ValueError, OSError, local.LocalProviderError):
+        raise PreflightError(409, "The pinned checkout or coding scope is stale. Review a new scope.") from None
+    if (actual != coding or scope["limits"] != LIMITS or scope["command"] != sandbox.COMMAND
+            or scope["runner_sha256"] != sandbox.RUNNER_SHA256):
+        raise PreflightError(409, "The approved coding scope changed. Review and approve a new scope.")
+    if (key in coding["goal"] or key in coding["model"]
+            or any(key.encode() in data for data, _ in files.values())):
+        raise PreflightError(409, "Remove the local credential from the goal or project before proceeding.")
+    return baseline, files
+
+
+def preflight(checkout, scope, key):
+    """Inspect inputs and count the first rendered body. Never infer or claim."""
+    if not _PROBES.acquire(blocking=False):
+        raise PreflightError(429, "Coding readiness checks are busy. Try again shortly.")
+    try:
+        deadline = time.monotonic() + PREFLIGHT_SECONDS
+
+        def checkpoint():
+            _check_deadline(deadline)
+
+        _check_daemon()
+        _check_image(scope)
+        baseline, files = _approved_snapshot(checkout, scope, key)
+        checkpoint()
+        coding = scope["coding"]
+        provider = _provider(coding, key, checkpoint, min(PREFLIGHT_SECONDS, 10))
+        first = _completion_body(provider, _history(coding))
+        try:
+            tokens, context = provider.count(first)
+        except local.LocalProviderHTTPError as exc:
+            if exc.status in (401, 403):
+                raise PreflightError(424, "Unsloth rejected the local key.") from None
+            raise PreflightError(424, str(exc)) from None
+        except local.LocalProviderTimeout:
+            raise PreflightError(504, "The local model readiness request timed out.") from None
+        except local.LocalProviderError as exc:
+            raise PreflightError(424, str(exc)) from None
+        # The tag could move while the provider counts. Launch still uses
+        # the immutable image ID and the already validated snapshot bytes.
+        _check_image(scope)
+        checkpoint()
+        return PreparedRun(baseline, files, first, tokens, context, deadline)
+    finally:
+        _PROBES.release()
 
 
 def snapshot(scope, archive, *, goal_id, run_id, goal, model, reasoning, target, expires_at):
@@ -151,9 +284,7 @@ def _tar(files):
     return archive
 
 
-def _tool(provider, messages):
-    projected, _ = compact_messages(messages, threshold_tokens=LIMITS["request_tokens"], keep_recent=2)
-    output = provider.chat(projected, max_tokens=LIMITS["output_tokens"])
+def _tool(output):
     if len(output.encode()) > 49152:
         raise Rejected("Tool request exceeds limit")
     call = json.loads(output, object_pairs_hook=_object)
@@ -227,19 +358,12 @@ def _test(scope, baseline, files, digest, attempt, checkpoint):
     return code, patch
 
 
-def execute(checkout, scope, digest, key, checkpoint):
-    coding = scope["coding"]
+def execute(scope, digest, key, checkpoint, prepared):
     try:
         checkpoint()
-        baseline = sandbox.archive_commit(checkout, scope["commit"])
-        actual, files = snapshot(scope, baseline, **{k: coding[k] for k in (
-            "goal_id", "run_id", "goal", "model", "reasoning", "target", "expires_at")})
-        if (actual != coding or scope["limits"] != LIMITS or scope["command"] != sandbox.COMMAND
-                or scope["runner_sha256"] != sandbox.RUNNER_SHA256
-                or scope["image_id"] != sandbox.local_image() or key in coding["goal"]
-                or any(key.encode() in data for data, _ in files.values())):
-            raise Rejected("Approved inputs changed")
-        return _loop(scope, baseline, files, digest, key, checkpoint)
+        return _loop(scope, digest, key, checkpoint, prepared)
+    except PreflightError as exc:
+        return sandbox.blocked(scope, str(exc))
     except local.LocalProviderError:
         return sandbox.blocked(scope, "Local model, authorization or exact context check unavailable")
     except (ValueError, TypeError, UnicodeError, RecursionError):
@@ -248,18 +372,24 @@ def execute(checkout, scope, digest, key, checkpoint):
         return sandbox.blocked(scope, "Isolated runner outcome unconfirmed", "unconfirmed")
 
 
-def _loop(scope, baseline, files, digest, key, checkpoint):
+def _loop(scope, digest, key, checkpoint, prepared):
     coding = scope["coding"]
     target = coding["target"]
-    provider = BudgetProvider(coding["model"], key, LIMITS["http_seconds"], coding["reasoning"], checkpoint)
-    history = [{"role": "system", "content": PROMPT},
-               {"role": "user", "content": json.dumps({"goal": coding["goal"], "target": target})}]
+    provider = _provider(coding, key, checkpoint, LIMITS["http_seconds"])
+    provider.counts.append(prepared.input_tokens)
+    baseline, files = prepared.baseline, dict(prepared.files)
+    history = _history(coding)
     seen, tools, checks = set(), [], []
     pinned_feedback = {}
     writes = tested_writes = 0
     patch = None
     for turn in range(LIMITS["turns"]):
-        name, args = _tool(provider, history)
+        if turn == 0:
+            body = prepared.first_body
+        else:
+            body = _completion_body(provider, history)
+            provider.count(body)
+        name, args = _tool(provider._complete(body))
         checkpoint()
         if (turn == 0) != (name == "plan"):
             raise Rejected("Expected plan before tools")

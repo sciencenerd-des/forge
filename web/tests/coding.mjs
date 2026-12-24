@@ -38,6 +38,7 @@ try {
     }
     if (process.env.FORGE_UI_SCREENSHOTS) {
       await mkdir(process.env.FORGE_UI_SCREENSHOTS, { recursive: true })
+      await page.evaluate(() => window.scrollTo(0, 0))
       await page.screenshot({
         fullPage: true,
         path: process.env.FORGE_UI_SCREENSHOTS + '/snake-' + label + '.png',
@@ -56,8 +57,26 @@ try {
   await button('Approve Python coding').click()
   await button('Run approved coding task').waitFor()
   await page.reload()
-  await page.getByLabel('Unsloth key for this run').fill(key)
-  await button('Run approved coding task').press('Enter')
+  const keyInput = page.getByLabel('Unsloth key for this run')
+  await keyInput.fill('wrong-synthetic-key')
+  await button('Check coding readiness').press('Enter')
+  await page.getByText(/Unsloth rejected the local key/).waitFor()
+  assert(await button('Run approved coding task').isDisabled())
+  await keyInput.fill(key)
+  await button('Check coding readiness').press('Enter')
+  await page.getByText(/Readiness checked/).waitFor()
+  await check('ready-mobile')
+  await page.setViewportSize({ width: 1440, height: 950 })
+  await check('ready-desktop')
+  await page.reload()
+  await keyInput.waitFor()
+  assert.equal(await keyInput.inputValue(), '')
+  assert(await button('Run approved coding task').isDisabled())
+  await page.setViewportSize({ width: 360, height: 810 })
+  await keyInput.fill(key)
+  await button('Check coding readiness').press('Enter')
+  await page.getByText(/Readiness checked/).waitFor()
+  await button('Run approved coding task').click()
   const docker = process.env.FORGE_REAL_DOCKER_TESTS === '1'
   const result = docker
     ? page.getByText('Review patch · snake.py')

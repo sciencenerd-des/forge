@@ -115,6 +115,14 @@ class ScopeInput(Input):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class PreflightOut(BaseModel):
+    digest: str
+    input_tokens: int
+    output_reserve: int
+    model_context: int
+    request_limit: int
+
+
 class DecisionInput(ScopeInput):
     approved: bool = Field(strict=True)
 
@@ -382,11 +390,77 @@ def run(session_id: UUID, task_id: UUID, body: ScopeInput,
     return _launch(session_id, task_id, body, db, None)
 
 
+def _coding_console(request):
+    try:
+        return local_key(request)
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, exc.detail, headers={"Cache-Control": "no-store"}) from None
+
+
+@router.post("/sessions/{session_id}/tasks/{task_id}/preflight", response_model=PreflightOut)
+def preflight(session_id: UUID, task_id: UUID, body: ScopeInput, request: Request, response: Response,
+              db: Session = Depends(db_session)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    key = _coding_console(request)
+    row = require_task(db, session_id, task_id)
+    check_scope(row, body.digest)
+    if row.action != coding.ACTION:
+        raise HTTPException(409, "Readiness checks require an approved Python coding task.")
+    prepared = _prepare_coding(db, row, session_id, task_id, body.digest, key)
+    current = require_task(db, session_id, task_id)
+    check_scope(current, body.digest)
+    _check_coding_approval(db, current, session_id)
+    _check_preflight_deadline(prepared)
+    return {"digest": body.digest, "input_tokens": prepared.input_tokens,
+            "output_reserve": prepared.first_body["max_tokens"], "model_context": prepared.context,
+            "request_limit": min(prepared.context, coding.LIMITS["request_tokens"])}
+
+
 @router.post("/sessions/{session_id}/tasks/{task_id}/code", response_model=TaskOut, response_model_exclude_unset=True)
 def code(session_id: UUID, task_id: UUID, body: ScopeInput, request: Request, response: Response,
          db: Session = Depends(db_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return _launch(session_id, task_id, body, db, local_key(request))
+    return _launch(session_id, task_id, body, db, _coding_console(request))
+
+
+def _preflight_http_error(exc):
+    return HTTPException(exc.status, str(exc), headers={"Cache-Control": "no-store"})
+
+
+def _check_preflight_deadline(prepared):
+    try:
+        prepared.check_deadline()
+    except coding.PreflightError as exc:
+        raise _preflight_http_error(exc) from None
+
+
+def _check_coding_approval(db, row, session_id):
+    if row.state in {"pending", "approved"} and row.expires_at <= now():
+        raise HTTPException(409, "Approval expired. Review and approve a new scope.")
+    if row.state == "revoked":
+        raise HTTPException(409, "Approval was revoked. Review and approve a new scope.")
+    if row.state != "approved":
+        raise HTTPException(409, "A current action-specific approval is required.")
+    goal = require_session(db, session_id)
+    if goal.project_id != row.project_id or goal.title != row.sandbox_job.scope["coding"]["goal"]:
+        raise HTTPException(409, "Approved goal or project changed.")
+    if checkout_for(row.project_id) != row.checkout:
+        raise HTTPException(409, "Registered checkout changed. Review and approve a new scope.")
+
+
+def _prepare_coding(db, row, session_id, task_id, digest, key):
+    _check_coding_approval(db, row, session_id)
+    checkout, scope = row.checkout, dict(row.sandbox_job.scope)
+    # Release the read transaction before contacting Docker and the model.
+    # A revoke, expiry or competing claim can win while that I/O is in flight.
+    db.rollback()
+    try:
+        return coding.preflight(checkout, scope, key)
+    except coding.PreflightError as exc:
+        current = require_task(db, session_id, task_id)
+        check_scope(current, digest)
+        _check_coding_approval(db, current, session_id)
+        raise _preflight_http_error(exc) from None
 
 
 def _launch(session_id, task_id, body, db, key):
@@ -394,36 +468,58 @@ def _launch(session_id, task_id, body, db, key):
     check_scope(row, body.digest)
     if (row.action == coding.ACTION) != (key is not None):
         raise HTTPException(409, "Wrong launch route for this action")
-    if key is not None:
-        goal = require_session(db, session_id)
-        if goal.project_id != row.project_id or goal.title != row.sandbox_job.scope["coding"]["goal"]:
-            raise HTTPException(409, "Approved goal changed")
     if row.state == "complete" or row.state == "checking" and row.action != ACTION:
         return task_public(row)
-    if row.state != "approved" or row.expires_at <= now():
-        raise HTTPException(409, "A current action-specific approval is required")
-    # Revalidate the registered path. Repo Watch resolves current HEAD; a
-    # sandbox task must retain the commit and archive pinned at request.
-    if checkout_for(row.project_id) != row.checkout:
-        raise HTTPException(409, "Registered checkout changed; create a new task")
+
+    prepared = None
+    if key is not None:
+        # No preview ticket can authorize launch. Repeat checks on each
+        # attempt and pass only the request-local counted body into the claim.
+        prepared = _prepare_coding(db, row, session_id, task_id, body.digest, key)
+        row = require_task(db, session_id, task_id)
+        check_scope(row, body.digest)
+        if row.state in {"checking", "complete"}:
+            return task_public(row)
+        _check_coding_approval(db, row, session_id)
+        _check_preflight_deadline(prepared)
+    else:
+        if row.state != "approved" or row.expires_at <= now():
+            raise HTTPException(409, "A current action-specific approval is required")
+        if checkout_for(row.project_id) != row.checkout:
+            raise HTTPException(409, "Registered checkout changed; create a new task")
     # Hold the write transaction across the bounded read-only check. Competing
     # requests cannot claim the same task concurrently; worker interruption
     # before commit rolls the claim back. A read may repeat after a crash,
     # but at most one completed receipt can ever be committed.
     stamp = now()
-    result = db.execute(update(InboxTask).where(
+    conditions = [
         InboxTask.id == row.id, InboxTask.session_id == str(session_id),
         InboxTask.digest == body.digest, InboxTask.state == "approved",
         InboxTask.expires_at > stamp,
-    ).values(state="checking").execution_options(synchronize_session=False))
+    ]
+    if prepared is not None:
+        conditions.append(select(InboxSession.id).where(
+            InboxSession.id == str(session_id), InboxSession.project_id == row.project_id,
+            InboxSession.title == row.sandbox_job.scope["coding"]["goal"],
+        ).exists())
+    result = db.execute(update(InboxTask).where(*conditions).values(
+        state="checking").execution_options(synchronize_session=False))
     if result.rowcount != 1:
         db.rollback()
         current = require_task(db, session_id, task_id)
         if current.state == "complete" or current.state == "checking" and current.action != ACTION:
             return task_public(current)
+        if key is not None:
+            _check_coding_approval(db, current, session_id)
         raise HTTPException(409, "Task is no longer executable")
+    if prepared is not None:
+        # If waiting for the database delayed this CAS, roll it back before
+        # persisting the claim. No generation has been submitted yet.
+        _check_preflight_deadline(prepared)
+        if row.expires_at <= now():
+            raise HTTPException(409, "Approval expired. Review and approve a new scope.")
     if row.action != ACTION:
-        return execute_sandbox_claim(db, row, stamp, key)
+        return execute_sandbox_claim(db, row, stamp, key, prepared)
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
                **check_checkout(row.checkout)}
     db.execute(update(InboxTask).where(InboxTask.id == row.id).values(
@@ -434,8 +530,9 @@ def _launch(session_id, task_id, body, db, key):
     return task_public(row)
 
 
-def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | None = None) -> dict:
-    """Commit the one-shot launch claim before touching Docker."""
+def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | None = None,
+                          prepared: coding.PreparedRun | None = None) -> dict:
+    """Commit the one-shot launch claim before any generation or sandbox execution."""
     job = row.sandbox_job
     job.claimed_at = stamp
     seconds = coding.LIMITS["claim_seconds"] if key is not None else 120
@@ -457,7 +554,9 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
     # an explicitly blocked receipt. It cannot prove whether a test started.
     try:
         if key is not None:
-            result = coding.execute(checkout, scope, digest, key, checkpoint)
+            if prepared is None:
+                raise RuntimeError("Coding claim is missing fresh readiness evidence")
+            result = coding.execute(scope, digest, key, checkpoint, prepared)
             checkpoint()
         else:
             result = run_pinned(checkout, scope, task_id, deadline)
