@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, ForeignKey, String, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 
 from .database import Base, SessionLocal
 from .pinned_sandbox import (
@@ -206,7 +206,11 @@ def require_session(db: Session, session_id: UUID) -> InboxSession:
 
 
 def require_task(db: Session, session_id: UUID, task_id: UUID) -> InboxTask:
-    row = db.get(InboxTask, str(task_id))
+    row = db.scalar(
+        select(InboxTask)
+        .options(selectinload(InboxTask.sandbox_job))
+        .where(InboxTask.id == str(task_id))
+    )
     if row is None or row.session_id != str(session_id):
         raise HTTPException(404, "Task not found in session")
     return row
@@ -243,8 +247,12 @@ def create_session(body: SessionInput, db: Session = Depends(db_session)) -> dic
 @router.get("/sessions/{session_id}/tasks", response_model=list[TaskOut])
 def tasks(session_id: UUID, db: Session = Depends(db_session)) -> list[dict]:
     require_session(db, session_id)
-    rows = db.scalars(select(InboxTask).where(InboxTask.session_id == str(session_id))
-                      .order_by(InboxTask.created_at.desc(), InboxTask.id))
+    rows = db.scalars(
+        select(InboxTask)
+        .options(selectinload(InboxTask.sandbox_job))
+        .where(InboxTask.session_id == str(session_id))
+        .order_by(InboxTask.created_at.desc(), InboxTask.id)
+    )
     return [task_public(row) for row in rows]
 
 
@@ -254,7 +262,10 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
     key = str(body.id)
     existing = db.get(InboxTask, key)
     if existing is None:
-        checkout = checkout_for(session.project_id)
+        sid, project_id = session.id, session.project_id
+        # Close the read transaction before running git/docker scope preparation.
+        db.rollback()
+        checkout = checkout_for(project_id)
         scope = None
         if body.action == TEST_ACTION:
             try:
@@ -262,9 +273,9 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
             except ScopeUnavailable as exc:
                 raise HTTPException(409, str(exc)) from None
         created = now()
-        row = InboxTask(id=key, session_id=session.id, project_id=session.project_id,
+        row = InboxTask(id=key, session_id=sid, project_id=project_id,
                         checkout=checkout, action=body.action,
-                        digest=digest_for(key, session.id, session.project_id, checkout, body.action, scope),
+                        digest=digest_for(key, sid, project_id, checkout, body.action, scope),
                         state="pending", created_at=created,
                         expires_at=(datetime.fromisoformat(created) + timedelta(hours=24)).isoformat(timespec="microseconds"))
         if scope is not None:
