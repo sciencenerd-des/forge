@@ -836,12 +836,21 @@ Do NOT wrap the JSON block in any other text. Output ONLY the JSON block.
                         if PurePosixPath(pattern).is_absolute() or ".." in PurePosixPath(pattern).parts:
                             raise ValueError("glob pattern must stay in the workspace")
                         entries = sandbox.list_files(".", limit=2000)
-                        hits = [entry for entry in entries if (
-                            PurePosixPath(entry).match(pattern) or
-                            (pattern.startswith("**/") and PurePosixPath(entry).match(pattern[3:]))
-                        ) and sandbox.is_file(entry)][:300]
+                        nested_pattern = pattern[3:] if pattern.startswith("**/") else None
+                        hits = []
+                        truncated = len(entries) == 2000
+                        for entry in entries:
+                            p = PurePosixPath(entry)
+                            if not (p.match(pattern) or (nested_pattern and p.match(nested_pattern))):
+                                continue
+                            if not sandbox.is_file(entry):
+                                continue
+                            if len(hits) == 300:
+                                truncated = True
+                                break
+                            hits.append(entry)
                         tool_result = json.dumps({"status": "success", "files": hits,
-                                                  "truncated": len(entries) == 2000 or len(hits) == 300})
+                                                  "truncated": truncated})
                         record_tool_msg("glob", tool_result[:200])
 
                     elif tool_name == "run_command" and _shellish_run_command(args):
