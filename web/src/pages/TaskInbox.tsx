@@ -468,7 +468,7 @@ export function Task({
           <Status value={taskState(task)} />
         </span>
       </div>
-      {supported && <Workflow task={task} stale={disabled} />}
+      {supported && <Workflow task={task} stale={disabled} codingChecked={ready && !disabled} />}
       {state === 'expired' && <p>This approval expired. Request a fresh scope to continue.</p>}
       {!supported ? (
         <Alert>Unsupported action or missing scope. Launch unavailable.</Alert>
@@ -484,7 +484,7 @@ export function Task({
             </p>
           )}
           {receipt && <Receipt row={receipt} />}
-          {active ? (
+          {state === 'pending' || (state === 'approved' && !coding) ? (
             scope
           ) : (
             <details>
