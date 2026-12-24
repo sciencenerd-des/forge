@@ -73,7 +73,7 @@ jobs:
           app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge.app
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/forge-desktop"
+          lipo "$app/Contents/MacOS/forge-desktop" -verify_arch arm64
           ditto -c -k --keepParent "$app" ../../desktop-evidence/Forge-macOS-ARM64.app.zip
           shasum -a 256 ../../desktop-evidence/Forge-macOS-ARM64.app.zip > ../../desktop-evidence/Forge-macOS-ARM64.sha256
       - name: Build the disposable native UI test bundle
