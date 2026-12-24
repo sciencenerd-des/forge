@@ -1,3 +1,4 @@
+import { desktop } from '../lib/desktop'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
@@ -431,7 +432,7 @@ export function Task({
       if (action === 'check') {
         setReadiness(undefined)
         const key = secret.current?.value ?? ''
-        if (!key) {
+        if (!key && !desktop) {
           secret.current?.focus()
           throw new Error('Enter the local ' + providerName + ' key to check readiness.')
         }
@@ -440,7 +441,7 @@ export function Task({
         if (!ready) throw new Error('Check coding readiness before launch.')
         setReadiness(undefined)
         const key = secret.current?.value ?? ''
-        if (!key) {
+        if (!key && !desktop) {
           throw new Error('Enter the local key for this launch.')
         }
         if (secret.current) secret.current.value = ''
@@ -538,7 +539,10 @@ export function Task({
               blocked result.
             </p>
           )}
-          {state === 'approved' && coding && (
+          {state === 'approved' && coding && desktop && (
+            <p>The desktop reads the {providerName} key from macOS Keychain.</p>
+          )}
+          {state === 'approved' && coding && !desktop && (
             <label>
               {providerName} key for this run
               <input

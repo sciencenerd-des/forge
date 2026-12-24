@@ -1,0 +1,81 @@
+name: Desktop macOS ARM64
+
+on:
+  pull_request:
+    paths:
+      - 'apps/forge-desktop/**'
+      - 'forge_pge/**'
+      - 'web/**'
+      - 'tests/test_desktop_sidecar.py'
+      - '.github/workflows/desktop.yml'
+      - 'pyproject.toml'
+      - 'uv.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/forge-desktop/src-tauri
+      - name: Install local build and test dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install -e '.[dev]'
+          npm --prefix web ci
+      - name: Build the production UI and ARM64 app
+        run: |
+          npm --prefix web run lint
+          npm --prefix web run build
+          cd apps/forge-desktop
+          ../../web/node_modules/.bin/tauri icon ../../web/public/favicon.svg
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          ../../web/node_modules/.bin/tauri build --target aarch64-apple-darwin --bundles app --no-sign -- --locked
+          mkdir -p ../../desktop-evidence
+          app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge.app
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          lipo -verify_arch arm64 "$app/Contents/MacOS/forge-desktop"
+          ditto -c -k --keepParent "$app" ../../desktop-evidence/Forge-macOS-ARM64.app.zip
+          shasum -a 256 ../../desktop-evidence/Forge-macOS-ARM64.app.zip > ../../desktop-evidence/Forge-macOS-ARM64.sha256
+      - name: Build the disposable native UI test bundle
+        run: |
+          cp apps/forge-desktop/tests/native-smoke.js web/dist/native-smoke.js
+          python -c 'from pathlib import Path; p=Path("web/dist/index.html"); p.write_text(p.read_text().replace("</body>", "<script defer src=\"/native-smoke.js\"></script></body>"))'
+          cd apps/forge-desktop
+          ../../web/node_modules/.bin/tauri build --target aarch64-apple-darwin --bundles app --no-sign \
+            --config '{"productName":"Forge Native Smoke","identifier":"io.forgepge.desktop-smoke"}' -- --locked
+          mkdir -p ../../desktop-smoke
+          ditto -x -k ../../desktop-evidence/Forge-macOS-ARM64.app.zip ../../desktop-smoke
+          codesign --force --deep --sign - 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge Native Smoke.app'
+      - name: Launch actual packages, approve a Strata goal and verify reload and shutdown
+        run: |
+          python apps/forge-desktop/tests/macos_smoke.py desktop-smoke/Forge.app \
+            'apps/forge-desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge Native Smoke.app' \
+            "$RUNNER_TEMP/forge-native-evidence"
+          find "$RUNNER_TEMP/forge-native-evidence" -maxdepth 1 -name '*.png' -exec cp {} desktop-evidence/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-desktop-macos-arm64
+          path: desktop-evidence/
+          if-no-files-found: error

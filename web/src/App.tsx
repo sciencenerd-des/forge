@@ -1,3 +1,5 @@
+import { desktop } from './lib/desktop'
+import DesktopRuntime from './pages/DesktopRuntime'
 import { useEffect, useState } from 'react'
 import {
   Activity,
@@ -184,8 +186,11 @@ export default function App() {
           </div>
         </header>
         <main id="main" tabIndex={-1} className="stack">
+          {desktop && (offline || page.id === 'settings') && <DesktopRuntime />}
           <Alert>
-            {offline && 'Control plane offline. Saved data may be stale. Check forge serve and refresh.'}
+            {offline && (desktop
+              ? 'Local runtime offline. Saved data may be stale.'
+              : 'Control plane offline. Saved data may be stale. Check forge serve and refresh.')}
           </Alert>
           {!offline && (
             <>
@@ -230,7 +235,8 @@ export default function App() {
               disabled={offline || !!projects.error}
             />
           )}
-          {page.id === 'settings' && (
+          {page.id === 'settings' && desktop && <Config system={system} config={config} />}
+          {page.id === 'settings' && !desktop && (
             <>
               <div className="tabs">
                 <a href="#settings" aria-current={detail !== 'config'}>

@@ -1,0 +1,74 @@
+# Forge desktop beta candidate
+
+Forge uses a Rust and Tauri 2 host, the existing React console, and a configured
+local Forge Python installation. This build targets macOS ARM64. The app package
+contains the console and Rust host. It uses an existing Python installation with
+Forge available and never installs software or starts Docker or a model server.
+
+## Configure the local runtime
+
+Launch the app and open Desktop runtime in Settings. The panel displays the
+location of its trusted `runtime.json`. On macOS this is normally in
+`~/Library/Application Support/io.forgepge.desktop/`. Create that file with mode
+0600. Provide an absolute Python executable from a local environment where the
+same Forge revision is installed. Register each checkout with a distinct
+project ID. For example:
+
+```json
+{
+  "python": "/Users/example/forge-env/bin/python3",
+  "projects": [
+    {"id": "sandbox", "name": "Synthetic workspace", "checkout": "/Users/example/sandbox"}
+  ]
+}
+```
+
+Start the local runtime from Settings. The desktop uses a private SQLite
+database under its app data directory. An existing Forge installation and its
+running processes remain independent. Editing registration requires restarting
+the desktop runtime. Checkout files stay in place.
+
+## Review with Strata
+
+In macOS Keychain Access, create a generic password named
+`io.forgepge.desktop.strata` with account `forge` and the local Strata API key.
+Keychain may ask whether Forge can access that item. Choose Strata review in
+Goals & tasks, enter the configured IPv4 loopback endpoint and exact loaded
+model ID, choose one committed Python file, and approve its pinned scope.
+Check readiness and launch. The review receipt records syntax and a proposed
+patch. It records tests as not run. Review the patch and test it separately.
+Unsloth uses `io.forgepge.desktop.unsloth` with the same account name. The existing
+Docker-tested actions still require a running supported local Docker runtime
+and pinned image.
+
+## Build and verify
+
+Use the Apple command-line build tools, Rust 1.101.0, Node 22, and the checked-in
+Rust and npm lockfiles. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+cd apps/forge-desktop
+../../web/node_modules/.bin/tauri icon ../../web/public/favicon.svg
+../../web/node_modules/.bin/tauri build --target aarch64-apple-darwin --bundles app --no-sign -- --locked
+```
+
+The host starts a trusted Python executable with fixed module arguments and
+a cleared environment. It proves readiness against a protected loopback route,
+keeps its process handle, stops through a private pipe, and reaps only its own
+child. The control token stays in Rust and the child. Routes are enumerated in the
+capability and bridge. Native credentials never enter the WebView. Legacy
+launchers and arbitrary process control are outside the bridge. [Tauri
+capabilities](https://v2.tauri.app/security/capabilities/) · [Sidecar
+guidance](https://v2.tauri.app/develop/sidecar/)
+
+Hosted macOS CI creates an ad-hoc-signed development bundle and a separate
+disposable smoke bundle with a native WebView test driver. The distributed
+build artifact contains no test driver. The suite checks packaged startup,
+authentication, a synthetic Strata review, reload, relaunch, and shutdown.
+The app artifact is for developer evaluation and carries no Developer ID
+signature or notarization. [macOS application bundling](https://v2.tauri.app/distribute/macos-application-bundle/)
+
+Live inference, downloaded package Gatekeeper behavior, seven-day reliability,
+and Windows, Linux and mobile packages require separate validation.

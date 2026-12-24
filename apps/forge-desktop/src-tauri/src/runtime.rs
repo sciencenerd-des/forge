@@ -1,0 +1,277 @@
+use fs2::FileExt;
+use rand::{rngs::OsRng, RngCore};
+use reqwest::{blocking::Client, redirect::Policy};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+struct Config {
+    python: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct Ready {
+    pid: u32,
+    port: u16,
+}
+
+pub struct Runtime {
+    pub dir: PathBuf,
+    owner: Option<File>,
+    child: Option<OwnedChild>,
+    fault: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    pub state: &'static str,
+    pub message: &'static str,
+    pub config_path: PathBuf,
+}
+
+struct OwnedChild {
+    child: Child,
+    ready_file: PathBuf,
+    service: Option<Service>,
+}
+
+#[derive(Clone)]
+pub struct Service {
+    pub port: u16,
+    pub token: Zeroizing<String>,
+    pub http: Client,
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                let _ = fs::remove_file(&self.ready_file);
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        // Child is the process this instance spawned. Never search by name or
+        // use any PID read from the filesystem as a kill target.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.ready_file);
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.child.take();
+    }
+}
+
+impl Runtime {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            owner: None,
+            child: None,
+            fault: None,
+        }
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.dir.join("runtime.json")
+    }
+
+    fn acquire_workspace(&mut self) -> Result<(), &'static str> {
+        if self.owner.is_some() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir).map_err(|_| "Cannot create the desktop data directory.")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))
+                .map_err(|_| "Cannot secure the desktop data directory.")?;
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join("owner.lock"))
+            .map_err(|_| "Cannot open the desktop workspace lock.")?;
+        FileExt::try_lock_exclusive(&lock)
+            .map_err(|_| "Another Forge desktop owns this workspace.")?;
+        self.owner = Some(lock);
+        Ok(())
+    }
+
+    pub fn status(&mut self) -> Status {
+        self.check_child();
+        if self.child.is_some() {
+            self.describe("ready", "Local Forge runtime ready")
+        } else if let Some(message) = self.fault {
+            self.describe("blocked", message)
+        } else {
+            self.describe("stopped", "Local Forge runtime stopped")
+        }
+    }
+
+    pub fn describe(&self, state: &'static str, message: &'static str) -> Status {
+        Status {
+            state,
+            message,
+            config_path: self.config_path(),
+        }
+    }
+
+    fn check_child(&mut self) {
+        if let Some(running) = self.child.as_mut() {
+            if !matches!(running.child.try_wait(), Ok(None)) {
+                self.child.take();
+                self.fault = Some(
+                    "The owned Forge runtime exited. Check the configured Python installation.",
+                );
+            }
+        }
+    }
+
+    pub fn service(&mut self) -> Option<Service> {
+        self.check_child();
+        self.child.as_ref()?.service.clone()
+    }
+
+    pub fn start(&mut self) -> Status {
+        self.check_child();
+        if self.child.is_none() {
+            self.fault = self.start_child().err();
+        }
+        self.status()
+    }
+
+    pub fn stop(&mut self) -> Status {
+        self.child.take();
+        self.fault = None;
+        self.status()
+    }
+
+    fn start_child(&mut self) -> Result<(), &'static str> {
+        self.acquire_workspace()?;
+        let config_path = self.config_path();
+        let config_file = File::open(&config_path)
+            .map_err(|_| "Add a trusted Forge Python installation to runtime.json.")?;
+        validate_config_file(&config_path, &config_file)?;
+        let config: Config = serde_json::from_reader(config_file.take(65537))
+            .map_err(|_| "runtime.json has an invalid format.")?;
+        // Do not canonicalize the executable. A Python virtualenv can be a
+        // symlink, and launching its target changes Python's install context.
+        if !config.python.is_absolute() || !config.python.is_file() {
+            return Err("runtime.json must name an absolute, existing Forge Python executable.");
+        }
+        let token = Zeroizing::new(random_hex(32));
+        let ready_file = self.dir.join(format!("ready-{}.json", random_hex(16)));
+        let state = self.dir.join("state");
+        fs::create_dir_all(&state).map_err(|_| "Cannot create Forge's local state directory.")?;
+        let database_url = format!("sqlite:///{}", state.join("control.db").display());
+        let mut command = Command::new(config.python);
+        command.args(["-I", "-B", "-m", "forge_pge.control_plane.desktop"])
+            .env_clear()
+            .env("FORGE_HOME", &state)
+            .env("FORGE_CONTROL_DATABASE_URL", &database_url)
+            .env("DATABASE_URL", &database_url)
+            .env("FORGE_CONTROL_TOKEN", token.as_str())
+            .env("FORGE_DESKTOP_CONFIG", &config_path)
+            .env("FORGE_DESKTOP_READY", &ready_file)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin")
+            .current_dir(&state)
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Some(home) = std::env::var_os("HOME") {
+            command.env("HOME", home);
+        }
+        let child = command
+            .spawn()
+            .map_err(|_| "Could not start the configured Forge Python runtime.")?;
+        let mut owned = OwnedChild {
+            child,
+            ready_file,
+            service: None,
+        };
+        let http = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(370))
+            .build()
+            .map_err(|_| "Could not create the local transport.")?;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            if !matches!(owned.child.try_wait(), Ok(None)) {
+                return Err("The configured Python runtime exited during startup. Verify its Forge installation.");
+            }
+            if let Ok(file) = File::open(&owned.ready_file) {
+                let ready: Ready = serde_json::from_reader(file.take(1024))
+                    .map_err(|_| "Invalid desktop runtime handshake.")?;
+                if ready.pid != owned.child.id() || ready.port == 0 {
+                    return Err("Desktop runtime identity mismatch.");
+                }
+                let auth_url = format!("http://127.0.0.1:{}/inbox/sessions", ready.port);
+                let unauthorized = http.get(&auth_url).timeout(Duration::from_secs(2)).send();
+                let authenticated = http
+                    .get(&auth_url)
+                    .bearer_auth(token.as_str())
+                    .timeout(Duration::from_secs(2))
+                    .send();
+                if !matches!(unauthorized, Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED)
+                    || !matches!(authenticated, Ok(r) if r.status().is_success())
+                {
+                    return Err("The owned runtime did not prove protected readiness.");
+                }
+                owned.service = Some(Service {
+                    port: ready.port,
+                    token,
+                    http,
+                });
+                self.child = Some(owned);
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Err("The owned Forge runtime timed out while starting.")
+    }
+}
+
+fn validate_config_file(path: &Path, file: &File) -> Result<(), &'static str> {
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Cannot inspect runtime.json.")?;
+    if !metadata.is_file()
+        || metadata.len() > 65536
+        || fs::symlink_metadata(path)
+            .map_err(|_| "Cannot inspect runtime.json.")?
+            .file_type()
+            .is_symlink()
+    {
+        return Err("Use an ordinary runtime.json in the desktop data directory.");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return Err("runtime.json must be writable only by its owner.");
+        }
+    }
+    Ok(())
+}
+
+fn random_hex(length: usize) -> String {
+    let mut bytes = vec![0u8; length];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

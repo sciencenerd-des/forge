@@ -1,0 +1,65 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+
+export const desktop = isTauri()
+
+export interface DesktopStatus {
+  state: 'ready' | 'stopped' | 'starting' | 'blocked'
+  message: string
+  config_path: string
+}
+
+export const desktopStatus = () => invoke<DesktopStatus>('desktop_status')
+export const desktopStart = () => invoke<DesktopStatus>('desktop_start')
+export const desktopStop = () => invoke<DesktopStatus>('desktop_stop')
+
+type Provider = 'strata' | 'unsloth'
+type BridgeRequest = { op: string } & Record<string, unknown>
+const reads = new Map([
+  ['/runtime/system', 'system'], ['/runtime/config', 'config'],
+  ['/runtime/projects', 'projects'], ['/runtime/runs', 'runs'],
+  ['/approvals?status=pending', 'approvals'], ['/inbox/sessions', 'sessions'],
+  ['/repo-watch/receipts', 'receipts'], ['/repo-watch/schedules', 'schedules'],
+])
+const taskActions: Record<string, string> = {
+  decision: 'decide', revoke: 'revoke', recover: 'recover',
+  run: 'run', preflight: 'preflight', code: 'code', cancel: 'cancel',
+}
+
+function operation(path: string, init: RequestInit, provider?: Provider): BridgeRequest {
+  const method = init.method ?? 'GET'
+  const read = method === 'GET' && reads.get(path)
+  if (read) return { op: read }
+  const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+  if (method === 'POST' && path === '/inbox/sessions') return { op: 'create_session', body }
+  if (method === 'POST' && path === '/repo-watch/local-model') return { op: 'local_model', body }
+  const task = /^\/inbox\/sessions\/([^/]+)\/tasks(?:\/([^/]+)\/([^/]+))?$/.exec(path)
+  if (task) {
+    const [, session, id, action] = task
+    if (!id && method === 'GET') return { op: 'tasks', session }
+    if (!id && method === 'POST') return { op: 'create_task', session, body }
+    if (method === 'POST' && Object.hasOwn(taskActions, action))
+      return { op: 'task', operation: taskActions[action], session, task: id, body, provider }
+  }
+  const repo = /^\/repo-watch\/projects\/([a-zA-Z0-9_-]+)\/(schedule|check)$/.exec(path)
+  if (repo) {
+    const [, project, action] = repo
+    if (action === 'schedule' && method === 'PUT') return { op: 'save_schedule', project, body }
+    if (action === 'schedule' && method === 'DELETE') return { op: 'remove_schedule', project }
+    if (action === 'check' && method === 'POST') return { op: 'check_repo', project, body }
+  }
+  throw new Error('This operation is unavailable in the desktop console.')
+}
+
+export async function desktopRequest<T>(path: string, init: RequestInit = {}, provider?: Provider): Promise<T> {
+  let reply: { status: number; body: T & { detail?: unknown } }
+  try {
+    reply = await invoke('desktop_request', { request: operation(path, init, provider) })
+  } catch (error) {
+    throw new Error(typeof error === 'string' ? error : 'Desktop control plane unavailable.', { cause: error })
+  }
+  if (reply.status >= 400) {
+    const detail = reply.body.detail
+    throw new Error(typeof detail === 'string' ? detail.slice(0, 500) : 'Local runtime rejected the request.')
+  }
+  return reply.body
+}

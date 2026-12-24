@@ -1,3 +1,5 @@
+import { desktop, desktopRequest } from './desktop'
+
 export interface ControlPlaneRun {
   id: string
   project_id: string
@@ -231,6 +233,9 @@ export class ControlPlaneClient {
   }
 
   async localModel(key: string, options?: ExplanationOptions): Promise<LocalResult> {
+    if (desktop) return desktopRequest('/repo-watch/local-model', {
+      method: 'POST', body: JSON.stringify(options ?? {}),
+    })
     if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
       throw new Error('Local console required')
     }
@@ -327,6 +332,10 @@ export class ControlPlaneClient {
     session: string, task: string, digest: string, key: string,
     provider: 'unsloth' | 'strata', action: 'preflight' | 'code', timeout: number,
   ): Promise<T> {
+    if (desktop) return desktopRequest(
+      '/inbox/sessions/' + encodeURIComponent(session) + '/tasks/' + encodeURIComponent(task) + '/' + action,
+      { method: 'POST', body: JSON.stringify({ digest }) }, provider,
+    )
     if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
       throw new Error('Local console required')
     }
@@ -343,6 +352,7 @@ export class ControlPlaneClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    if (desktop) return desktopRequest<T>(path, init)
     const response = await fetch(`${this.baseUrl}${path}`, {
       signal: AbortSignal.timeout(init.method ? 125000 : 12000),
       cache: 'no-store',

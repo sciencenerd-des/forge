@@ -1,3 +1,4 @@
+import { desktop } from '../lib/desktop'
 import { useState } from 'react'
 import { Activity, ChevronRight, FolderGit2, Plus, ShieldCheck } from 'lucide-react'
 import type {
@@ -222,7 +223,7 @@ export function Runs({ goals, names, runs, disabled }: ActivityProps & { runs: F
       {!runs.error && !runs.data?.length && (
         <Empty>{runs.data ? 'No runtime runs.' : 'Loading snapshots…'}</Empty>
       )}
-      <LegacyLauncher disabled={disabled || !!runs.error || !runs.data} refresh={runs.refresh} />
+      {!desktop && <LegacyLauncher disabled={disabled || !!runs.error || !runs.data} refresh={runs.refresh} />}
     </>
   )
 }

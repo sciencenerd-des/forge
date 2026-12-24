@@ -1,3 +1,4 @@
+import { desktop } from '../lib/desktop'
 import { useRef, useState } from 'react'
 import type { ControlPlaneClient, Effort, LocalResult, WatchReceipt } from '../lib/control-plane'
 
@@ -50,7 +51,7 @@ export default function LocalModel({
       key.current = password.current.value.trim()
       password.current.value = ''
     }
-    if (!/^[!-~]{1,512}$/.test(key.current)) {
+    if (!desktop && !/^[!-~]{1,512}$/.test(key.current)) {
       key.current = ''
       setError('Enter the local inference key from Unsloth Settings → API.')
       return
@@ -104,9 +105,11 @@ export default function LocalModel({
         <>
           <p>
             Connect to inspect the loaded model. Only an explicit explanation sends the verdict and Git
-            exit codes. The key stays in memory until you disconnect or leave this page.
+            exit codes. {desktop
+              ? 'The desktop reads the local key from macOS Keychain.'
+              : 'The key stays in memory until you disconnect or leave this page.'}
           </p>
-          <label>
+          {!desktop && <label>
             Unsloth API key
             <input
               ref={password}
@@ -119,7 +122,7 @@ export default function LocalModel({
                 if (e.key === 'Enter') void submit()
               }}
             />
-          </label>
+          </label>}
           <div>
             <button className="primary" disabled={offline} onClick={() => void submit()}>
               Connect
