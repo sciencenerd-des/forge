@@ -102,6 +102,7 @@ _SPECS = (
                              "limit": _integer(1, 10)}, ("query",), False),
 )
 _TOOL_SPECS = {spec.name: spec for spec in _SPECS}
+_VALIDATOR_SCHEMAS = {spec.name: spec.schema() for spec in _SPECS}
 
 
 def tool_manifest() -> list[dict[str, Any]]:
@@ -160,8 +161,8 @@ def _valid(value: Any, schema: dict, path: str) -> None:
 
 def validate_tool_call(name: Any, arguments: Any) -> dict[str, Any]:
     """Validate before any alignment check, sandbox setup, or tool side effect."""
-    spec = _TOOL_SPECS.get(name) if isinstance(name, str) else None
-    if spec is None:
+    schema = _VALIDATOR_SCHEMAS.get(name) if isinstance(name, str) else None
+    if schema is None:
         raise ValueError("unknown tool name")
     if not isinstance(arguments, dict):
         raise ValueError("tool arguments must be an object")
@@ -170,5 +171,5 @@ def validate_tool_call(name: Any, arguments: Any) -> dict[str, Any]:
         if "command" in normalized and normalized["command"] != normalized["argv"]:
             raise ValueError("command and argv disagree")
         normalized["command"] = normalized.pop("argv")
-    _valid(normalized, spec.schema(), "arguments")
+    _valid(normalized, schema, "arguments")
     return normalized
