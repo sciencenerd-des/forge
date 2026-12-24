@@ -59,7 +59,14 @@ try {
   assert.equal((await fetch(origin + path + '/preflight', {
     ...launch, headers: { ...launch.headers, Origin: 'https://example.invalid' },
   })).status, 403)
-  assert.equal(forwarded, 4)
+  const strata = { ...launch, headers: { Origin: origin, 'X-Forge-Strata': 'strata-fixture-only' } }
+  assert.equal((await fetch(origin + path + '/preflight', strata)).status, 200)
+  assert.equal((await fetch(origin + path + '/preflight?alias', strata)).status, 403)
+  assert.equal((await fetch(origin + '/api/repo-watch/local-model', strata)).status, 403)
+  assert.equal((await fetch(origin + path + '/code', {
+    ...launch, headers: { ...launch.headers, ...strata.headers },
+  })).status, 403)
+  assert.equal(forwarded, 5)
   console.log('PASS Vite proxy local/same-origin gate and encoded-path aliases')
 } finally {
   if (child.exitCode === null) {

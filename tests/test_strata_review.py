@@ -1,0 +1,300 @@
+"""Synthetic wire contract for Strata, using the documented same-chat count dialect."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
+from uuid import uuid4
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from test_inbox import HEADERS
+from test_inbox import setup_inbox as setup_inbox
+
+from forge_pge.control_plane import api, inbox, pinned_sandbox
+
+MODEL = "fixture-qwen4-35b-a3b"
+KEY = "ephemeral-strata-fixture-only"
+TARGET = "src/accounting_demo.py"
+GOAL = "Correct the remaining allowance in the synthetic accounting example."
+SOURCE = """# Synthetic fixture. Import or execution would create a marker.
+from pathlib import Path
+Path("unexpected-execution").touch()
+def remaining(requested, used):
+    return requested
+"""
+OTHER = "unrelated fixture file that must not reach the model"
+STRATA_HEADERS = {**HEADERS, "X-Forge-Strata": KEY}
+
+
+@pytest.fixture
+def review_project(setup_inbox, monkeypatch):
+    _, engine, repo = setup_inbox
+    target = repo / TARGET
+    target.parent.mkdir()
+    target.write_text(SOURCE)
+    (repo / "private-fixture.txt").write_text(OTHER)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-m", "static review fixture"], cwd=repo, check=True, capture_output=True)
+    target.write_text("dirty local work must not be read\n")
+    monkeypatch.setattr(pinned_sandbox, "docker_base", lambda: pytest.fail("static review touched Docker"))
+    return engine, repo
+
+
+@pytest.fixture
+def wire():
+    state = {"mode": "", "counts": [], "completions": [], "paths": [],
+             "entered": Event(), "release": Event(), "port": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, value, **headers):
+            body = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            for name, val in headers.items():
+                self.send_header(name, val)
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except BrokenPipeError:
+                pass
+
+        def authenticated(self):
+            if self.headers.get("Authorization") == "Bearer " + KEY:
+                return True
+            self.reply(401, {"error": {"type": "authentication_error"}})
+            return False
+
+        def do_GET(self):
+            state["paths"].append(self.path)
+            mode = state["mode"]
+            if mode == "redirect":
+                self.reply(302, {}, Location=f"http://127.0.0.1:{state['port']}/unexpected")
+                return
+            assert self.path == "/v1/models"
+            if mode != "keyless" and not self.authenticated():
+                return
+            metadata = {"id": "other" if mode == "wrong-model" else MODEL, "owned_by": "strata",
+                        "created": 12345 + int(mode == "switch" and bool(state["counts"])),
+                        "status": {"value": "unloaded" if mode == "off" else "loaded"},
+                        "max_model_len": 262144, "context_length": 262144, "max_context_length": 262144}
+            if mode == "alias":
+                metadata["alias_of"] = "canonical-fixture"
+            self.reply(200, {"object": "list", "data": [metadata]})
+
+        def do_POST(self):
+            state["paths"].append(self.path)
+            if not self.authenticated():
+                return
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            assert KEY.encode() not in raw and OTHER.encode() not in raw and b"dirty local work" not in raw
+            req = json.loads(raw)
+            mode = state["mode"]
+            assert req["model"] == MODEL and req["tool_choice"] == "none" and req["strata_mcp"] is False
+            assert req["chat_template_kwargs"] == {"enable_thinking": False, "preserve_thinking": False}
+            assert req["max_tokens"] == 4096 and req["stream"] is False and "tools" not in req
+            count = 8193 if mode == "budget" else 256
+            if self.path == "/tokenize":
+                state["counts"].append(req)
+                if mode == "redirect-count":
+                    self.reply(302, {}, Location=f"http://127.0.0.1:{state['port']}/unexpected")
+                elif mode == "count-missing":
+                    self.reply(404, {})
+                else:
+                    self.reply(200, {"count": count, "tokens": [7] * (1 if mode == "bad-count" else count),
+                                     "max_model_len": 8192 if mode == "bad-context" else 262144})
+                return
+            assert self.path == "/v1/chat/completions"
+            assert req == state["counts"][-1]
+            state["completions"].append(req)
+            state["entered"].set()
+            if mode == "pause":
+                state["release"].wait(8)
+            user = json.loads(req["messages"][-1]["content"])
+            assert user["target"] == TARGET and user["goal"] == GOAL
+            if "read_file_result" in user:
+                assert user["read_file_result"] == SOURCE
+                value = {"name": "edit_file", "arguments": {"path": "../outside.py" if mode == "escape" else TARGET,
+                        "old_string": "return requested",
+                        "new_string": "return (" if mode == "syntax" else "return requested - used"}}
+            else:
+                value = {"name": "read_file", "arguments": {"path": TARGET}}
+            message = {"role": "assistant", "content": json.dumps(value)}
+            if mode == "remote-tool":
+                message["tool_calls"] = [{"type": "function", "function": {"name": "shell"}}]
+            self.reply(200, {"model": "other" if mode == "response-model" else MODEL,
+                             "choices": [{"message": message, "finish_reason": "stop"}],
+                             "usage": {"prompt_tokens": count + int(mode == "usage-drift"), "completion_tokens": 50}})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        state["port"] = server.server_port
+        state["url"] = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        try:
+            yield state
+        finally:
+            state["release"].set()
+            server.shutdown()
+            thread.join(2)
+
+
+def _task(wire, *, approve=True):
+    client = TestClient(api.app, base_url="http://127.0.0.1", client=("127.0.0.1", 4200))
+    session = str(uuid4())
+    response = client.post("/inbox/sessions", headers=HEADERS,
+                           json={"id": session, "title": GOAL, "project_id": "fixture"})
+    assert response.is_success, response.text
+    path = f"/inbox/sessions/{session}/tasks"
+    options = {"id": str(uuid4()), "action": inbox.strata.ACTION, "target": TARGET, "model": MODEL,
+               "endpoint": wire["url"]}
+    for bad in ("http://localhost:8080", "http://127.0.0.1:8080/other",
+                "http://127.0.0.1:8080@escape.invalid/v1", "http://2130706433:8080", "http://127.0.0.1:65536"):
+        assert client.post(path, headers=HEADERS, json={**options, "endpoint": bad}).status_code == 422
+    assert client.post(path, headers=HEADERS, json={**options, "action": "unknown.provider"}).status_code == 422
+    result = client.post(path, headers=HEADERS, json=options)
+    assert result.is_success, result.text
+    row = result.json()
+    assert row["sandbox"]["image_id"] is None and row["sandbox"]["coding"]["endpoint"] == wire["url"] + "/v1"
+    assert client.post(path, headers=HEADERS, json={**options, "endpoint": wire["url"] + "/v1"}).json() == row
+    assert client.post(path, headers=HEADERS, json={**options, "endpoint": "http://127.0.0.1:8099"}).status_code == 409
+    endpoint = path + "/" + row["id"]
+    body = {"digest": row["digest"]}
+    if approve:
+        assert client.post(endpoint + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    return client, endpoint, body
+
+
+def _receipt(receipt):
+    assert receipt["status"] == "review_ready", receipt
+    assert receipt["checks"] == [] and receipt["sandbox"]["image_id"] is None
+    review = receipt["review"]
+    assert review["execution"] == "not_run" and review["syntax"] == "compiled"
+    assert review["applied"] is False and "container_id" not in review
+    assert "+    return requested - used" in review["patch"]
+    assert KEY not in str(receipt)
+
+
+def test_strata_static_review_exact_count_and_durable_patch(review_project, wire):
+    client, route, body = _task(wire, approve=False)
+    assert client.post(route + "/preflight", headers=STRATA_HEADERS, json=body).status_code == 409
+    assert not wire["paths"]
+    assert client.post(route + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    for name, headers in [
+        ("unauthorized", {"X-Forge-Strata": KEY}),
+        ("wrong provider", {**HEADERS, "X-Forge-Unsloth": KEY}),
+        ("mixed keys", {**STRATA_HEADERS, "X-Forge-Unsloth": KEY}),
+        ("foreign origin", {**STRATA_HEADERS, "Origin": "https://foreign.invalid"}),
+    ]:
+        assert client.post(route + "/preflight", headers=headers, json=body).status_code >= 400, name
+    assert not wire["paths"]
+    assert client.post(route + "/run", headers=HEADERS, json=body).status_code == 409
+    ready = client.post(route + "/preflight", headers=STRATA_HEADERS, json=body)
+    assert ready.json() == {**body, "input_tokens": 256, "output_reserve": 4096,
+                            "model_context": 262144, "request_limit": 12288}
+    assert ready.headers["cache-control"] == "no-store" and not wire["completions"]
+    done = client.post(route + "/code", headers=STRATA_HEADERS, json=body)
+    assert done.is_success, done.text
+    _receipt(done.json()["receipt"])
+    assert wire["counts"] == [wire["completions"][0], *wire["completions"]]
+    assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == done.json()
+    restored = TestClient(api.app).get(route.rsplit("/", 1)[0], headers=HEADERS).json()
+    assert restored == [done.json()]
+    repo = review_project[1]
+    assert (repo / TARGET).read_text() == "dirty local work must not be read\n"
+    assert not (repo / "unexpected-execution").exists()
+
+
+@pytest.mark.parametrize(("mode", "needle"), [
+    ("keyless", "Enable Strata API authentication"), ("redirect", "HTTP 302"),
+    ("redirect-count", "HTTP 302"), ("off", "as loaded"),
+    ("wrong-model", "canonical Strata model"), ("alias", "canonical Strata model"),
+    ("count-missing", "HTTP 404"), ("bad-count", "exact strata token count"),
+    ("bad-context", "effective context"), ("switch", "instance or context changed"),
+    ("budget", "exceed the request limit"), ("wrong-key", "rejected the local key"),
+])
+def test_strata_preflight_failure_leaves_approval_unspent(review_project, wire, mode, needle):
+    client, route, body = _task(wire)
+    headers = {**STRATA_HEADERS, "X-Forge-Strata": "wrong-fixture"} if mode == "wrong-key" else STRATA_HEADERS
+    wire["mode"] = mode
+    result = client.post(route + "/code", headers=headers, json=body)
+    assert result.status_code in (409, 424) and needle.lower() in result.text.lower(), result.text
+    assert KEY not in result.text and not wire["completions"] and "/unexpected" not in wire["paths"]
+    task = client.get(route.rsplit("/", 1)[0], headers=HEADERS).json()[0]
+    assert task["state"] == "approved" and task["receipt"] is None and task["claimed_at"] is None
+
+
+def test_strata_launch_rechecks_saved_approval_and_readiness(review_project, wire):
+    client, route, body = _task(wire)
+    assert client.post(route + "/preflight", headers=STRATA_HEADERS, json=body).is_success
+    wire["mode"] = "off"
+    assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).status_code == 424
+    assert not wire["completions"]
+    assert client.post(route + "/revoke", headers=HEADERS, json=body).is_success
+    calls = wire["paths"].copy()
+    wire["mode"] = ""
+    assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).status_code == 409
+    assert wire["paths"] == calls
+
+
+@pytest.mark.parametrize("mode", ["usage-drift", "response-model", "remote-tool", "escape", "syntax"])
+def test_strata_rejects_unverified_generation(review_project, wire, mode):
+    client, route, body = _task(wire)
+    wire["mode"] = mode
+    reply = client.post(route + "/code", headers=STRATA_HEADERS, json=body).json()
+    assert reply["receipt"]["status"] == "blocked" and not reply["receipt"].get("review")
+    assert reply["receipt"]["checks"] == [] and KEY not in str(reply)
+
+
+def test_strata_review_cancel_prevents_patch_publication(review_project, wire):
+    client, route, body = _task(wire)
+    wire["mode"] = "pause"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(client.post, route + "/code", headers=STRATA_HEADERS, json=body)
+        assert wire["entered"].wait(5)
+        stopped = client.post(route + "/cancel", headers=HEADERS, json=body)
+        assert stopped.json()["receipt"]["status"] == "blocked"
+        wire["release"].set()
+        assert run.result(6).json() == stopped.json()
+    assert len(wire["completions"]) == 1
+
+
+@pytest.mark.skipif(os.getenv("FORGE_STRATA_BROWSER") != "1", reason="requires npm ci and Chrome")
+def test_strata_browser(review_project, wire, monkeypatch):
+    engine, repo = review_project
+    api.ApprovalRecord.__table__.create(engine, checkfirst=True)
+    monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
+    monkeypatch.setattr(api, "list_project_snapshots", lambda: [
+        dict(id="fixture", name="Static review exercise", repo_path=str(repo))])
+    monkeypatch.setattr(api, "list_runtime_snapshots", lambda: [])
+    monkeypatch.setattr(api, "get_config_snapshot", lambda: {})
+    monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
+        control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = uvicorn.Server(uvicorn.Config(api.app, lifespan="off", log_level="error"))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            subprocess.run(["node", "tests/strata-review.mjs"], cwd=Path(__file__).parents[1] / "web",
+                           env={**os.environ, "FORGE_CONTROL_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
+                                "STRATA_FIXTURE_URL": wire["url"]}, check=True, timeout=90)
+        finally:
+            server.should_exit = True
+            worker.join(5)
+    with inbox.SessionLocal() as db:
+        task = db.query(inbox.InboxTask).one()
+        assert task.state == "complete"
+        _receipt(task.receipt)
+    assert len(wire["completions"]) == 2

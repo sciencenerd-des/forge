@@ -15,6 +15,7 @@ import {
   date,
   gitAction,
   goalUrl,
+  strataAction,
   taskName,
   taskState,
   testAction,
@@ -33,7 +34,8 @@ const actions = [
     icon: GitBranch,
   },
   { id: testAction, name: 'Pinned pytest', note: 'Test a commit offline in Docker', icon: FlaskConical },
-  { id: codingAction, name: 'Python coding', note: 'Propose a patch and test it', icon: CodeXml },
+  { id: codingAction, name: 'Python coding', note: 'Unsloth with Docker tests', icon: CodeXml },
+  { id: strataAction, name: 'Strata review', note: 'Static patch without Docker', icon: ShieldCheck },
 ] as const
 
 interface Props {
@@ -62,10 +64,17 @@ export default function Goals({
   const [model, setModel] = useState('')
   const [modulePath, setModulePath] = useState('')
   const [effort, setEffort] = useState('low')
+  const [strataEndpoint, setStrataEndpoint] = useState('http://127.0.0.1:8080/v1')
+  const staticReview = action === strataAction
   const muse = /^unsloth\/Muse-Glimmer-1\.5-30B-GGUF(:|$)/.test(model.trim())
   const options =
-    action === codingAction
-      ? { model: model.trim(), target: modulePath.trim(), reasoning: muse ? effort : null }
+    action === codingAction || staticReview
+      ? {
+          model: model.trim(),
+          target: modulePath.trim(),
+          reasoning: !staticReview && muse ? effort : null,
+          ...(staticReview ? { endpoint: strataEndpoint.trim() } : {}),
+        }
       : undefined
   const [saved, setSaved] = useState<Goal>()
   const operation = useOperation()
@@ -169,33 +178,47 @@ export default function Goals({
       {options && (
         <div className="stack">
           <p>
-            Use a small synthetic project with one editable module, optional SPEC.md, and committed
-            tests/test_*.py. The model can create the module if it is missing.
+            {staticReview
+              ? 'Choose an existing committed Python file. Strata proposes one edit, and Forge checks its syntax for review. Project code and tests stay unexecuted.'
+              : 'Use a small synthetic project with one editable module, optional SPEC.md, and committed tests/test_*.py. The model can create the module if it is missing.'}
           </p>
+          {staticReview && (
+            <label>
+              Strata loopback endpoint
+              <input
+                value={strataEndpoint}
+                required
+                maxLength={64}
+                autoComplete="off"
+                disabled={operation.busy}
+                onChange={(e) => setStrataEndpoint(e.target.value)}
+              />
+            </label>
+          )}
           <label>
             Editable Python file
             <input
               value={modulePath}
               required
-              maxLength={43}
+              maxLength={staticReview ? 150 : 43}
               placeholder="example.py"
               disabled={operation.busy}
               onChange={(e) => setModulePath(e.target.value)}
             />
           </label>
           <label>
-            Loaded Unsloth model ID
+            Loaded {staticReview ? 'Strata' : 'Unsloth'} model ID
             <input
               value={model}
               required
               maxLength={512}
               autoComplete="off"
-              placeholder="Exact model ID from Local model"
+              placeholder="Exact loaded model ID"
               disabled={operation.busy}
               onChange={(e) => setModel(e.target.value)}
             />
           </label>
-          {muse && (
+          {!staticReview && muse && (
             <label>
               Reasoning effort
               <select
@@ -209,10 +232,14 @@ export default function Goals({
               </select>
             </label>
           )}
-          <p>
-            Requires local Docker and a loaded model with exact token counts.{' '}
-            <a href="#watch/model">Check local model</a>
-          </p>
+          {staticReview ? (
+            <p>The endpoint must require a Strata API key and support exact counts for text chat.</p>
+          ) : (
+            <p>
+              Requires local Docker and a loaded model with exact token counts.{' '}
+              <a href="#watch/model">Check local model</a>
+            </p>
+          )}
         </div>
       )}
       <div className="spread controls">
@@ -383,12 +410,18 @@ export function Task({
   const [pending, setPending] = useState<Transition>()
   const { session_id, id, digest, sandbox, state, receipt } = task
   const coding = sandbox?.coding
+  const staticReview = task.action === strataAction
+  const provider = staticReview ? 'strata' : 'unsloth'
+  const providerName = staticReview ? 'Strata' : 'Unsloth'
   const secret = useRef<HTMLInputElement>(null)
   const cancellation = useOperation()
   const supported =
     ((task.action === gitAction && !sandbox) ||
       (task.action === testAction && !!sandbox && !coding) ||
-      (task.action === codingAction && coding?.run_id === id && coding.goal_id === session_id)) &&
+      ((task.action === codingAction || staticReview) &&
+        coding?.run_id === id &&
+        coding.goal_id === session_id &&
+        (staticReview ? coding.provider === 'strata' && !sandbox?.image_id : !coding.provider))) &&
     (!receipt || !!receipt.sandbox === !!sandbox)
   const active = state === 'pending' || state === 'approved'
   const ready = state === 'approved' && readiness?.digest === digest
@@ -400,9 +433,9 @@ export function Task({
         const key = secret.current?.value ?? ''
         if (!key) {
           secret.current?.focus()
-          throw new Error('Enter the local Unsloth key to check readiness.')
+          throw new Error('Enter the local ' + providerName + ' key to check readiness.')
         }
-        setReadiness(await api.checkCoding(session_id, id, digest, key))
+        setReadiness(await api.checkCoding(session_id, id, digest, key, provider))
       } else if (action === 'run' && coding) {
         if (!ready) throw new Error('Check coding readiness before launch.')
         setReadiness(undefined)
@@ -411,7 +444,7 @@ export function Task({
           throw new Error('Enter the local key for this launch.')
         }
         if (secret.current) secret.current.value = ''
-        await api.runCoding(session_id, id, digest, key)
+        await api.runCoding(session_id, id, digest, key, provider)
       } else if (action === 'run') await api.runInboxTask(session_id, id, digest)
       else if (action === 'revoke') await api.revokeInboxTask(session_id, id, digest)
       else if (action === 'recover') await api.recoverInboxTask(session_id, id, digest)
@@ -425,10 +458,12 @@ export function Task({
           ? {
               Goal: coding.goal,
               'Only editable file': coding.target,
+              Provider: providerName,
               'Local model': coding.model,
               Reasoning: coding.reasoning ?? 'Model default',
               Endpoint: coding.endpoint,
-              'Candidate runner SHA-256': coding.candidate_runner_sha256,
+              [staticReview ? 'Review contract SHA-256' : 'Candidate runner SHA-256']:
+                coding.candidate_runner_sha256,
               'Prompt SHA-256': coding.prompt_sha256,
               'Goal ID': coding.goal_id,
               'Run ID': coding.run_id,
@@ -439,9 +474,9 @@ export function Task({
           ? {
               'Pinned commit': sandbox.commit,
               Command: sandbox.command,
-              'Local image': sandbox.image_id,
+              ...(sandbox.image_id ? { 'Local image': sandbox.image_id } : {}),
               'Archive SHA-256': sandbox.archive_sha256 + ' · ' + sandbox.archive_bytes + ' bytes',
-              'Runner SHA-256': sandbox.runner_sha256,
+              ...(staticReview ? {} : { 'Runner SHA-256': sandbox.runner_sha256 }),
               Limits: Object.entries(sandbox.limits)
                 .map(([k, v]) => k + ' ' + v)
                 .join(' · '),
@@ -476,11 +511,13 @@ export function Task({
         <>
           {active && (
             <p>
-              {coding
-                ? 'The local model can read the committed exercise and change one Python module. Forge runs up to two offline test attempts. The resulting patch is for review.'
-                : sandbox
-                  ? 'One offline Docker run of committed code. No network, host mounts or export.'
-                  : 'Resolve HEAD at execution and read its root tree once. No file changes, tests or model calls.'}
+              {staticReview
+                ? 'Strata receives the goal and one pinned file. Forge returns a static patch for you to review and test.'
+                : coding
+                  ? 'The local model can read the committed exercise and change one Python module. Forge runs up to two offline test attempts. The resulting patch is for review.'
+                  : sandbox
+                    ? 'One offline Docker run of committed code. No network, host mounts or export.'
+                    : 'Resolve HEAD at execution and read its root tree once. No file changes, tests or model calls.'}
             </p>
           )}
           {receipt && <Receipt row={receipt} />}
@@ -503,7 +540,7 @@ export function Task({
           )}
           {state === 'approved' && coding && (
             <label>
-              Unsloth key for this run
+              {providerName} key for this run
               <input
                 ref={secret}
                 type="password"
@@ -526,7 +563,11 @@ export function Task({
                   at launch.
                 </p>
               ) : (
-                <p>Check the local sandbox, loaded model, and first prompt budget before launch.</p>
+                <p>
+                  {staticReview
+                    ? 'Check Strata authentication, the loaded model, and the first prompt budget before launch.'
+                    : 'Check the local sandbox, loaded model, and first prompt budget before launch.'}
+                </p>
               )}
             </div>
           )}
@@ -538,7 +579,14 @@ export function Task({
                   disabled={busy || disabled}
                   onClick={() => change('approve')}
                 >
-                  Approve {coding ? 'Python coding' : sandbox ? 'pinned test' : 'Git check'}
+                  Approve{' '}
+                  {staticReview
+                    ? 'Strata review'
+                    : coding
+                      ? 'Python coding'
+                      : sandbox
+                        ? 'pinned test'
+                        : 'Git check'}
                 </button>
                 <button disabled={busy || disabled} onClick={() => change('deny')}>
                   Deny
@@ -561,7 +609,8 @@ export function Task({
                   disabled={busy || disabled || (!!coding && !ready)}
                   onClick={() => change('run')}
                 >
-                  Run approved {coding ? 'coding task' : sandbox ? 'test' : 'check'}
+                  Run approved{' '}
+                  {staticReview ? 'review' : coding ? 'coding task' : sandbox ? 'test' : 'check'}
                 </button>
                 <button disabled={busy || disabled} onClick={() => change('revoke')}>
                   Revoke approval
@@ -589,7 +638,7 @@ export function Task({
           {busy && state !== 'checking' && !receipt && (
             <p role="status">
               {pending === 'check'
-                ? 'Checking the sandbox and counting the first prompt…'
+                ? 'Checking readiness and counting the first prompt…'
                 : pending === 'run'
                   ? 'Run requested. Waiting for saved receipt…'
                   : 'Updating task…'}
