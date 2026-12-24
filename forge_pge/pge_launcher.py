@@ -78,8 +78,9 @@ def load_run_state() -> dict[str, dict[str, Any]]:
 def save_run_state(state: dict[str, dict[str, Any]]) -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     tmp = RUN_STATE.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
-    with tmp.open("rb") as handle:
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(state, handle, indent=2, sort_keys=True)
+        handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, RUN_STATE)
     _sync_run_dir()
@@ -125,6 +126,42 @@ def exclusive_project_runner(fn):
     return wrapped
 
 
+def _write_claim_exclusive(claim_path: Path, payload: dict[str, Any]) -> None:
+    """Create a claim file atomically and exclusively so crashes never leave torn JSON."""
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = claim_path.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(tmp, claim_path)
+        _sync_run_dir()
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _replace_claim(claim_path: Path, payload: dict[str, Any]) -> None:
+    """Atomically replace a corrupt/partial claim file under project_runner_lock."""
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = claim_path.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, claim_path)
+        _sync_run_dir()
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+
 @_serialized
 def abandon_bound_run(project_id: str, run_id: str) -> dict[str, Any]:
     """Operator-only recovery: seal an uncertain exact claim without signaling.
@@ -142,14 +179,16 @@ def abandon_bound_run(project_id: str, run_id: str) -> dict[str, Any]:
             claim_path = _claim_path(run_id)
             expected = {"run_id": run_id, "project_id": project_id, "goal_id": record["goal_id"]}
             if claim_path.exists():
-                if json.loads(claim_path.read_text(encoding="utf-8")) != expected:
-                    return {"status": "error", "message": "Claim identity mismatch"}
+                try:
+                    existing = json.loads(claim_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    # Seal a truncated/corrupt claim so operator recovery is never wedged.
+                    _replace_claim(claim_path, expected)
+                else:
+                    if existing != expected:
+                        return {"status": "error", "message": "Claim identity mismatch"}
             else:
-                with claim_path.open("x", encoding="utf-8") as handle:
-                    json.dump(expected, handle)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                _sync_run_dir()
+                _write_claim_exclusive(claim_path, expected)
             update_run(project_id, run_id, status="abandoned", terminal_reason="operator_abandoned_uncertain_run",
                        previous_pid=record.get("pid"), pid=None, process_group=None, finished_at=_now())
             return {"status": "abandoned", "run_id": run_id, "effects": "unknown", "retry": False}
@@ -237,6 +276,30 @@ def update_run(project_id: str, run_id: str, **changes: Any) -> bool:
     state[project_id] = current
     save_run_state(state)
     _persist_lifecycle(current, f"run.{current.get('status', 'updated')}")
+    return True
+
+
+_TERMINAL_STATUSES = frozenset({"completed", "blocked", "stopped", "unknown", "failed", "abandoned"})
+
+
+@_serialized
+def finalize_run(project_id: str, run_id: str, *, decision: str, exit_code: int, finished_at: str) -> bool:
+    """Atomically finalize a run without overwriting an already-terminal state."""
+    state = load_run_state()
+    current = state.get(project_id)
+    if not current or current.get("run_id") != run_id or current.get("status") in _TERMINAL_STATUSES:
+        return False
+    current.update(
+        status="blocked" if decision == "blocked" else "completed",
+        final_decision=decision,
+        cycles_to_done=current.get("batches_used"),
+        finished_at=finished_at,
+        exit_code=exit_code,
+        updated_at=_now(),
+    )
+    state[project_id] = current
+    save_run_state(state)
+    _persist_lifecycle(current, f"run.{current['status']}")
     return True
 
 
@@ -360,10 +423,10 @@ def launch_pge(
             path = _claim_path(run_id)
             if path.exists():
                 claim = json.loads(path.read_text(encoding="utf-8"))
-                if (claim.get("project_id"), claim.get("goal_id")) != (project_id, goal_id):
+                if (claim.get("run_id"), claim.get("project_id"), claim.get("goal_id")) != (run_id, project_id, goal_id):
                     return {"status": "error", "message": "Run identity already bound to another goal"}
                 current = load_run_state().get(project_id, {})
-                return {"status": "success" if current.get("run_id") == run_id and current.get("status") in ("starting", "running", "recovering", "completed", "blocked") else "error", "started": False, "replayed": True,
+                return {"status": "success" if current.get("run_id") == run_id and current.get("status") in ("starting", "running", "recovering", "completed") else "error", "started": False, "replayed": True,
                         "run_id": run_id, "goal_id": goal_id,
                         "run_status": current.get("status") if current.get("run_id") == run_id else "unknown"}
             from forge_pge.app.database import SessionLocal
@@ -414,11 +477,7 @@ def launch_pge(
     state[project_id] = record
     save_run_state(state)
     if goal_id:
-        with _claim_path(run_id).open("x", encoding="utf-8") as handle:
-            json.dump({"run_id": run_id, "project_id": project_id, "goal_id": goal_id}, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        _sync_run_dir()
+        _write_claim_exclusive(_claim_path(run_id), {"run_id": run_id, "project_id": project_id, "goal_id": goal_id})
     _persist_lifecycle(record, "run.launching")
 
     try:
