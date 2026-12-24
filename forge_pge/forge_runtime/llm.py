@@ -167,9 +167,9 @@ class LLM:
         return self.generate_chat(messages)[:2500]
 
 
-def mcp_forge_memory_create_checkpoint(project_id: str, summary: str, current_state_json: str, next_actions_json: str) -> str:
+def mcp_forge_memory_create_checkpoint(project_id: str, summary: str, current_state_json: str, next_actions_json: str, *, goal_id: str | None = None) -> str:
     with SessionLocal() as db:
-        checkpoint = MemoryService(db).create_checkpoint(project_id=project_id, summary=summary,
+        checkpoint = MemoryService(db).create_checkpoint(project_id=project_id, goal_id=goal_id, summary=summary,
             current_state=json.loads(current_state_json), next_actions=json.loads(next_actions_json))
         return json.dumps({"status": "success", "checkpoint_id": str(checkpoint.id)})
 

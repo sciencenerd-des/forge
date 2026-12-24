@@ -6,7 +6,7 @@ from forge_pge.forge_runtime.llm import planner_llm, PLANNER_SCHEMA, extract_jso
 from forge_pge.app.database import SessionLocal
 from forge_pge.app.services import MemoryService
 from forge_pge.app.models import ForgeProject, ForgeGoal, ForgeTask
-from forge_pge.engine.runtime import active_goal_query
+from forge_pge.engine.runtime import GoalBindingError, state_goal
 
 
 _ALIGNMENT_STOP_WORDS = {
@@ -61,6 +61,8 @@ def planner_node(state: AgentState) -> Dict:
         print("🎯 planner_node: querying project and goal...")
         service = MemoryService(db)
         db_project = db.query(ForgeProject).filter(ForgeProject.id == project_id).first()
+        if not db_project and state.get("bound_goal_id"):
+            raise GoalBindingError("Bound project is missing")
         if not db_project:
             from forge_pge import forge_config
             db_project = service.create_project(
@@ -70,10 +72,19 @@ def planner_node(state: AgentState) -> Dict:
                 description="Forge project workspace"
             )
             
-        db_goal = active_goal_query(db, project_id)
-        if db_goal is not None and db_goal.status == "completed":
-            print("🏁 planner: goal already completed — no further work.")
-            return {"active_task": None}
+        if state.get("bound_goal_id"):
+            from forge_pge.engine.runtime import active_goal_query
+            db_goal = active_goal_query(db, project_id, state.get("bound_goal_id"))
+            if db_goal.status == "completed":
+                print("🏁 planner: goal already completed — no further work.")
+                return {"active_task": None}
+            if db_goal.status not in ("active", "proposed"):
+                raise GoalBindingError("Bound goal is not actionable")
+        else:
+            db_goal = state_goal(db, state)
+            if db_goal is not None and db_goal.status == "completed":
+                print("🏁 planner: goal already completed — no further work.")
+                return {"active_task": None}
         if not db_goal:
             db_goal = service.create_goal(
                 project_id=project_id,
@@ -99,6 +110,7 @@ def planner_node(state: AgentState) -> Dict:
         if not has_active:
             db_proposed = db.query(ForgeTask).filter(
                 ForgeTask.project_id == project_id,
+                ForgeTask.goal_id == db_goal.id,
                 ForgeTask.status == "proposed"
             ).order_by(ForgeTask.priority.asc(), ForgeTask.created_at.asc()).first()
             if db_proposed:
@@ -111,6 +123,8 @@ def planner_node(state: AgentState) -> Dict:
             task_queue.append(_runtime_task(t))
         state["task_queue"] = task_queue
     except Exception as e:
+        if state.get("bound_goal_id"):
+            raise
         print(f"Error reading tasks/goal from DB: {e}")
         db_goal = None
     finally:
@@ -234,7 +248,7 @@ def planner_node(state: AgentState) -> Dict:
             active_task = nxt
         print(f"🎯 planner: using existing task "
               f"'{active_task.title if active_task else None}', skipping LLM proposal")
-        return {"task_queue": existing, "active_task": active_task}
+        return {"goal": state.get("goal"), "task_queue": existing, "active_task": active_task}
 
     goal_desc = state['goal'].description
     current_tasks = state['task_queue']
@@ -293,7 +307,7 @@ def planner_node(state: AgentState) -> Dict:
         response_raw = planner_llm.generate(prompt, schema=PLANNER_SCHEMA)
     except Exception as llm_err:
         print(f"💥 Planner LLM call failed ({llm_err}); keeping existing queue.")
-        return {"task_queue": state.get("task_queue", []),
+        return {"goal": state.get("goal"), "task_queue": state.get("task_queue", []),
                 "active_task": state.get("active_task")}
     print(f"--- Planner Raw Response ---\n{response_raw}\n----------------------------")
     
@@ -323,7 +337,9 @@ def planner_node(state: AgentState) -> Dict:
         new_tasks_data = data.get("new_tasks", [])
         
         # Save new tasks to the database
-        db_goal = active_goal_query(db, project_id)
+        db_goal = state_goal(db, state)
+        if db_goal is None:
+            return {"active_task": None}
         for nt in new_tasks_data:
             # Check if task already exists
             existing = db.query(ForgeTask).filter(
@@ -394,8 +410,10 @@ def planner_node(state: AgentState) -> Dict:
                         updated_queue[i].status = "active"
                         
         print(f"Activated Task: {active_task.title if active_task else 'None'}")
-        return {"task_queue": updated_queue, "active_task": active_task}
+        return {"goal": state.get("goal"), "task_queue": updated_queue, "active_task": active_task}
     except Exception as e:
+        if state.get("bound_goal_id"):
+            raise
         print(f"Error parsing planner response: {e}")
         # Return whatever we managed to load
         db_tasks = db.query(ForgeTask).filter(

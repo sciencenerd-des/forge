@@ -585,16 +585,14 @@ class MemoryService:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    def build_context_pack(self, project_id: str, state_db_path: Optional[str] = None) -> Dict[str, Any]:
+    def build_context_pack(self, project_id: str, state_db_path: Optional[str] = None, *, goal_id: str | None = None) -> Dict[str, Any]:
         """Build context only from durable records scoped to the active goal."""
         project = self.db.query(ForgeProject).filter(ForgeProject.id == project_id).first()
         if not project:
             return {"error": "Project not found"}
 
-        goals = self.db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
-        goal = (goals.filter(ForgeGoal.status != "completed")
-                .order_by(ForgeGoal.created_at.desc()).first()
-                or goals.order_by(ForgeGoal.created_at.desc()).first())
+        from forge_pge.engine.runtime import active_goal_query
+        goal = active_goal_query(self.db, project_id, goal_id)
         active_task = None
         goal_task_ids = []
         if goal:
@@ -707,11 +705,9 @@ class MemoryService:
         )
 
 
-    def classify_task_alignment(self, project_id: str, user_request: str) -> str:
-        goals = self.db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
-        goal = (goals.filter(ForgeGoal.status != "completed")
-                .order_by(ForgeGoal.created_at.desc()).first()
-                or goals.order_by(ForgeGoal.created_at.desc()).first())
+    def classify_task_alignment(self, project_id: str, user_request: str, *, goal_id: str | None = None) -> str:
+        from forge_pge.engine.runtime import active_goal_query
+        goal = active_goal_query(self.db, project_id, goal_id)
         active_task = None
         if goal:
             active_task = self.db.query(ForgeTask).filter(

@@ -9,7 +9,7 @@ from forge_pge.forge_runtime.llm import EVALUATOR_SCHEMA, extract_json
 from forge_pge.app.database import SessionLocal
 from forge_pge.app.services import MemoryService
 from forge_pge.app.models import ForgeGoal, ForgeTask, ForgeMemoryItem
-from forge_pge.engine.runtime import active_goal_query, project_workspace
+from forge_pge.engine.runtime import assert_bound_task, project_workspace, state_goal
 from datetime import datetime, timezone
 
 
@@ -111,7 +111,8 @@ def evaluator_node(state: AgentState) -> Dict:
     db = SessionLocal()
     try:
         service = MemoryService(db)
-        db_goal = active_goal_query(db, project_id)
+        assert_bound_task(db, state)
+        db_goal = state_goal(db, state)
         goal = Goal(
             id=db_goal.id,
             title=db_goal.title,
@@ -121,6 +122,8 @@ def evaluator_node(state: AgentState) -> Dict:
             priority=db_goal.priority
         ) if db_goal else state.get("goal")
     except Exception as e:
+        if state.get("bound_goal_id"):
+            raise
         print(f"Error loading goal in evaluator: {e}")
         goal = state.get("goal")
     finally:
@@ -180,7 +183,7 @@ def evaluator_node(state: AgentState) -> Dict:
     test_results, tests_all_pass, tests_exist = [], False, False
     db = SessionLocal()
     try:
-        audit_tests = load_audit_tests(db, project_id)
+        audit_tests = load_audit_tests(db, project_id, state["bound_goal_id"]) if state.get("bound_goal_id") else load_audit_tests(db, project_id)
         workdir = project_workspace(db, project_id)
     finally:
         db.close()
@@ -366,10 +369,9 @@ def evaluator_node(state: AgentState) -> Dict:
         if repair_candidates:
             db = SessionLocal()
             try:
-                from forge_pge.app.models import ForgeGoal as _HG
-                _g = db.query(_HG).filter(_HG.project_id == project_id).first()
+                _g = state_goal(db, state)
                 existing_titles = {t.title: t.status for t in
-                                   db.query(ForgeTask).filter(ForgeTask.project_id == project_id).all()}
+                                   db.query(ForgeTask).filter(ForgeTask.project_id == project_id, ForgeTask.goal_id == _g.id).all()}
                 made = 0
                 for tr in repair_candidates[:3]:
                     title = f"Make audit test {tr['id']} pass"
@@ -382,6 +384,7 @@ def evaluator_node(state: AgentState) -> Dict:
                         # the first attempt-cap retirement (observed live).
                         row = (db.query(ForgeTask)
                                .filter(ForgeTask.project_id == project_id,
+                                       ForgeTask.goal_id == _g.id,
                                        ForgeTask.title == title).first())
                         if row:
                             row.status = "proposed"
@@ -509,7 +512,7 @@ def evaluator_node(state: AgentState) -> Dict:
             # tests green at turn 4, regressed by turn 6). Retire them.
             for t in remaining:
                 t.status = "obsolete"
-            g = active_goal_query(db, project_id)
+            g = state_goal(db, state)
             if g:
                 g.status = "completed"
             db.commit()
@@ -765,7 +768,7 @@ def evaluator_node(state: AgentState) -> Dict:
             ))
             
         if goal_verified:
-            g = active_goal_query(db, project_id)
+            g = state_goal(db, state)
             if g:
                 g.status = "completed"
                 db.commit()
@@ -827,7 +830,12 @@ def evaluator_node(state: AgentState) -> Dict:
         steer = ""
         try:
             from forge_pge.engine.steward import steering as _steer
-            steer = _steer(project_id, test_results, data.get("reason", ""))
+            if state.get("bound_goal_id"):
+                from forge_pge.engine.steward import _db_snapshot
+                steer = _steer(project_id, test_results, data.get("reason", ""),
+                               snapshot=_db_snapshot(project_id, state["bound_goal_id"]))
+            else:
+                steer = _steer(project_id, test_results, data.get("reason", ""))
             if steer:
                 print(f"🧑‍✈️ Steward: {steer[:140]}")
         except Exception:

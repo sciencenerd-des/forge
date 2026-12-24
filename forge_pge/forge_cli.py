@@ -27,6 +27,10 @@ def _cmd_tools(args: argparse.Namespace) -> int:
 def _cmd_run(args: argparse.Namespace) -> int:
     """Run the autonomy loop (attached, or detached with --detached)."""
     from forge_pge import run_pge
+    if args.goal_id and (not args.project or args.new_project or args.goal or args.desc):
+        raise SystemExit("--goal-id requires --project, conflicts with --new-project/--goal/--desc")
+    if args.run_id and (not args.goal_id or not args.detached):
+        raise SystemExit("--run-id requires --goal-id and --detached")
     if args.project and args.new_project:
         raise SystemExit("--project and --new-project are mutually exclusive")
     project = (run_pge.create_new_project(args.new_project) if args.new_project
@@ -35,10 +39,21 @@ def _cmd_run(args: argparse.Namespace) -> int:
         import json
 
         from forge_pge.pge_launcher import launch_pge
-        print(json.dumps(launch_pge(project, source="cli:run"), indent=2))
-        return 0
-    run_pge.run_pge(project, args.goal, args.desc, None)
-    return 0
+        result = launch_pge(project, source="cli:run", goal_id=args.goal_id, run_id=args.run_id)
+        print(json.dumps(result, indent=2))
+        return 0 if result.get("status") == "success" else 1
+    result = run_pge.run_pge(project, args.goal, args.desc, None, goal_id=args.goal_id)
+    return 1 if args.goal_id and (result or {}).get("decision") == "blocked" else 0
+
+
+def _cmd_abandon_run(args: argparse.Namespace) -> int:
+    import json
+
+    from forge_pge.pge_launcher import abandon_bound_run
+
+    result = abandon_bound_run(args.project, args.run_id)
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("status") == "abandoned" else 1
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
@@ -106,9 +121,16 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--project", default=None, help="project UUID (default: resolve/create)")
     pr.add_argument("--new-project", default=None, metavar="NAME", help="create a fresh isolated project/workspace")
     pr.add_argument("--goal", default=None, help="goal title (omit to resume the DB goal)")
+    pr.add_argument("--goal-id", default=None, help="Existing goal ID; requires --project")
+    pr.add_argument("--run-id", default=None, help="Detached exact-goal claim UUID")
     pr.add_argument("--desc", default=None, help="goal description")
     pr.add_argument("--detached", action="store_true", help="run detached (survives this shell)")
     pr.set_defaults(func=_cmd_run)
+
+    pa_recover = sub.add_parser("abandon-run", help="Seal an uncertain explicit run; never restart or signal it")
+    pa_recover.add_argument("--project", required=True)
+    pa_recover.add_argument("--run-id", required=True)
+    pa_recover.set_defaults(func=_cmd_abandon_run)
 
     ps = sub.add_parser("serve", help="serve the control-plane API")
     ps.add_argument("--reload", action="store_true", help="auto-reload (dev)")

@@ -51,6 +51,7 @@ def _checkpoint(state: AgentState, updated: Dict, label: str):
             summary=label,
             current_state_json=json.dumps(merged, default=str),
             next_actions_json=json.dumps([{"decision": merged.get("decision", "continue")}]),
+            **({"goal_id": state["bound_goal_id"]} if state.get("bound_goal_id") else {}),
         )
     except Exception as e:
         print(f"Checkpointing failed: {e}")
@@ -143,14 +144,14 @@ def planner_router(state: AgentState) -> str:
         from forge_pge.app.database import SessionLocal
         db = SessionLocal()
         try:
-            has_contract = contract_in_force(db, state.get("project_id"))
+            has_contract = contract_in_force(db, state.get("project_id"), state.get("bound_goal_id"))
             # A present-but-poisoned contract (e.g. a python `import raytracing`
             # test on a C++ goal) must ALSO route to the auditor, or the loop
             # chases an impossible target forever (the brooklyn 2-day hang). The
             # auditor retires the poison and regenerates a clean contract.
             poisoned = False
             if has_contract:
-                g = active_goal_query(db, state.get("project_id"))
+                g = active_goal_query(db, state.get("project_id"), state.get("bound_goal_id"))
                 poisoned = bool(g) and _contract_poisoned(db, state.get("project_id"), g)
         finally:
             db.close()
@@ -160,6 +161,8 @@ def planner_router(state: AgentState) -> str:
             print(f"🛡️  Plan ready — routing to auditor ({why}).")
             return "auditor"
     except Exception as e:
+        if state.get("bound_goal_id"):
+            raise
         print(f"Contract check failed ({e}) — proceeding to executor.")
     return "executor"
 

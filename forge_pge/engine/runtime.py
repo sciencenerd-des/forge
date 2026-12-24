@@ -1,7 +1,7 @@
 import os
 
 from forge_pge import forge_config
-from forge_pge.app.models import ForgeGoal, ForgeProject
+from forge_pge.app.models import ForgeGoal, ForgeProject, ForgeTask
 
 
 # A per-project workspaces ROOT, resolved from config. We NEVER fall back to the
@@ -12,12 +12,40 @@ WORKSPACES_ROOT = str(forge_config.workspaces_root())
 DEFAULT_WORKSPACE = WORKSPACES_ROOT  # retained name; no longer the framework dir
 
 
-def active_goal_query(db, project_id: str):
+class GoalBindingError(RuntimeError):
+    """The explicitly selected goal cannot safely continue."""
+
+
+def active_goal_query(db, project_id: str, goal_id: str | None = None):
     """Return the newest unfinished goal, falling back to the newest goal."""
     query = db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
+    if goal_id is not None:
+        goal = query.filter(ForgeGoal.id == goal_id).first()
+        if goal is None:
+            raise GoalBindingError("Bound goal is missing or belongs to another project")
+        return goal
     goal = (query.filter(ForgeGoal.status != "completed")
             .order_by(ForgeGoal.created_at.desc()).first())
     return goal or query.order_by(ForgeGoal.created_at.desc()).first()
+
+
+def state_goal(db, state):
+    goal = active_goal_query(db, state["project_id"], state.get("bound_goal_id"))
+    if state.get("bound_goal_id") and goal.status not in ("active", "proposed"):
+        raise GoalBindingError("Bound goal is not actionable")
+    return goal
+
+
+def assert_bound_task(db, state):
+    if not state.get("bound_goal_id"):
+        return
+    goal = state_goal(db, state)
+    task = state.get("active_task")
+    if task and not db.query(ForgeTask).filter(
+        ForgeTask.project_id == state["project_id"], ForgeTask.goal_id == goal.id,
+        ForgeTask.id == task.id, ForgeTask.status == "active",
+    ).first():
+        raise GoalBindingError("Active task is not within the bound goal")
 
 
 # Directories the loop must NEVER treat as a project workspace — operating

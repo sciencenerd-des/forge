@@ -199,11 +199,83 @@ verification of adversarial or weak project tests. Repository-supplied tests and
 must be a trusted operator-built Forge sandbox.
 
 This is an actual bounded repository test action, not a full PGE coding run.
-The earlier PGE launch endpoint creates a goal before spawn, the detached
-launcher uses a shared unlocked manifest and picks the newest project goal,
-and process environment and sync-to-host paths need isolation redesign.
-Do not attach that launcher directly to inbox approval. The next milestone is
-an explicit immutable goal/input ID and durable launch ledger, isolated
-workspace artifact/diff receipts with opt-in export, and exact local provider
-configuration without automatic cloud fallback. A verified test receipt can
-inform that work but never grants arbitrary tool or shell authority.
+
+### Milestone: exact PGE goal and durable local launch identity
+
+The existing operator CLI now accepts an explicit existing goal ID, rather
+than selecting whatever goal was created most recently. This is deliberately
+**not** a new inbox action and not an approval to launch coding. For an
+operator-managed, trusted development project only:
+
+```sh
+forge run --project PROJECT_ID --goal-id GOAL_ID
+forge run --project PROJECT_ID --goal-id GOAL_ID --detached --run-id RUN_UUID
+forge abandon-run --project PROJECT_ID --run-id RUN_UUID
+```
+
+An explicit bound run never resolves a default project or creates a goal,
+and rejects missing, cross-project, blocked, or otherwise non-actionable
+goals. An already completed goal ends with no model work in attached mode.
+The explicit goal is carried into the real graph, planner proposed-task
+activation, context packing and tool alignment, auditor contract,
+evaluator repair-task creation and completion, steward state, checkpoints
+and runtime snapshots. Project-global constraints remain available by
+design. The original database goal ID is immutable for the run; goal
+description, project checkout, source commit and provider configuration are
+**not** yet immutable approved inputs. Explicit bound runs skip global
+gateway mirror, batch-wide memory hygiene and Ollama cache pruning, and
+stop after at most eight supervisor batches (the existing per-graph turn
+and retry limits also apply). This is not a wall-clock deadline.
+
+The POSIX detached launcher serializes local manifest mutations with a file
+lock, fsyncs the atomic manifest and an exact run UUID/project/goal claim
+before spawn, and passes that exact identity to the actual child entrypoint.
+The child verifies it against the claim, manifest and recorded PID before
+work. The runner also holds a nonblocking project lock for its invocation
+lifetime, including attached runs. The control-plane lifecycle mirror uses
+the explicit goal ID, not the newest project goal, and active explicit
+detached statuses cannot be claimed by the generic lease-worker queue.
+Provider identity is left unknown rather than labeled LM Studio without proof.
+Replay with the same run UUID cannot spawn a second child, including after
+a launcher restart. A different UUID is not accepted for an unresolved
+bound project; corrupted state fails closed. A crash between reservation
+and Popen is represented as uncertain, not an automatic retry or a proof
+of non-execution. The runtime snapshot preserves the claimed identity
+even if the row is unavailable, and missing process liveness is reported
+as unknown rather than stopped.
+
+A stop request for an explicit detached run persists a cancellation
+request, acknowledged cooperatively before the next supervisor batch.
+It is not an immediate kill and cannot interrupt an in-flight model call,
+tool, subprocess, or sleep. Forge does not signal an unverified or reused
+PID for this path. An operator can explicitly abandon the exact unresolved
+run once the project runner lock is free; this seals an interrupted claim
+even if the claim-file write was interrupted, prevents a delayed child
+from passing identity verification, and makes the old UUID non-replayable
+as a new execution. Abandonment records unknown effects and does not
+automatically restart, remove files or prove that descendants are stopped.
+This is single-host, single-Forge-home locking, not a distributed lease or
+proof of workspace isolation across separately registered projects.
+
+The legacy web/A2A goal-creation→spawn path is still not transactional and
+is not connected to inbox approval. Legacy explicit operator CLI runs
+still use the configured PGE execution environment, including its existing
+provider resolver and workspace/export behavior; they are not guaranteed
+loopback-only, isolated, or free of host effects. Do not run the new CLI
+on untrusted/private repositories, and do not expose it as an approved
+agent action yet. Next: bind approved goal content and immutable repository
+snapshot to an all-role explicit local model endpoint/configuration (no
+credential inheritance, proxy/redirect or cloud fallback), execute only
+in an appropriately bounded fresh sandbox with no host sync, and return
+a bounded review-only patch artifact and provenance receipt. The launch
+identity is a prerequisite, not a substitute for that isolation.
+
+The stacked CI additionally includes an explicitly opt-in Ubuntu 24.04
+hosted Docker validation job. It builds the existing Forge sandbox image
+from the repository Dockerfile, records its actual local image ID, and
+runs the three real pinned inbox test cases (pass, fail, no tests) against
+trusted synthetic Git fixtures with a changed HEAD and receipt replay.
+Ordinary tests remain offline and skip this Docker-only suite unless the
+explicit CI flag is set; the hosted job fails if Docker/image is unavailable.
+This validates the fixed pinned-test action, not PGE coding or the user's
+Mac/Unsloth runtime.
