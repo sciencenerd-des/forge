@@ -28,12 +28,12 @@ pub enum TaskOperation {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    System,
-    Config,
-    Projects,
-    Runs,
-    Approvals,
-    Sessions,
+    System {},
+    Config {},
+    Projects {},
+    Runs {},
+    Approvals {},
+    Sessions {},
     CreateSession {
         body: Value,
     },
@@ -51,8 +51,8 @@ pub enum Request {
         body: Value,
         provider: Option<Provider>,
     },
-    Receipts,
-    Schedules,
+    Receipts {},
+    Schedules {},
     SaveSchedule {
         project: String,
         body: Value,
@@ -103,12 +103,12 @@ impl Request {
             provider: None,
         };
         Ok(match self {
-            Self::System => read("/runtime/system"),
-            Self::Config => read("/runtime/config"),
-            Self::Projects => read("/runtime/projects"),
-            Self::Runs => read("/runtime/runs"),
-            Self::Approvals => read("/approvals?status=pending"),
-            Self::Sessions => read("/inbox/sessions"),
+            Self::System {} => read("/runtime/system"),
+            Self::Config {} => read("/runtime/config"),
+            Self::Projects {} => read("/runtime/projects"),
+            Self::Runs {} => read("/runtime/runs"),
+            Self::Approvals {} => read("/approvals?status=pending"),
+            Self::Sessions {} => read("/inbox/sessions"),
             Self::CreateSession { body } => {
                 write(Method::POST, "/inbox/sessions".into(), Some(body))
             }
@@ -148,8 +148,8 @@ impl Request {
                     )
                 }
             }
-            Self::Receipts => read("/repo-watch/receipts"),
-            Self::Schedules => read("/repo-watch/schedules"),
+            Self::Receipts {} => read("/repo-watch/receipts"),
+            Self::Schedules {} => read("/repo-watch/schedules"),
             Self::SaveSchedule { project, body } => write(
                 Method::PUT,
                 format!("/repo-watch/projects/{}/schedule", path_id(&project)?),
@@ -266,7 +266,10 @@ mod tests {
             r#"{"op":"tasks","session":"../../health"}"#,
             r#"{"op":"local_model","key":"do-not-forward"}"#,
         ] {
-            assert!(serde_json::from_str::<Request>(invalid).is_err());
+            assert!(
+                serde_json::from_str::<Request>(invalid).is_err(),
+                "{invalid}"
+            );
         }
         assert!(Request::CheckRepo {
             project: "../elsewhere".into(),
@@ -274,6 +277,9 @@ mod tests {
         }
         .route()
         .is_err());
-        assert_eq!(Request::Projects.route().unwrap().path, "/runtime/projects");
+        assert_eq!(
+            (Request::Projects {}).route().unwrap().path,
+            "/runtime/projects"
+        );
     }
 }

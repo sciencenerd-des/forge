@@ -30,7 +30,11 @@
   }
   if (localStorage.getItem('native-smoke-goal')) {
     location.hash = localStorage.getItem('native-smoke-goal')
-    await wait(() => text('pre', expected))
+    const patch = await wait(() => text('pre', expected))
+    patch.focus()
+    if (document.activeElement !== patch || patch.getAttribute('aria-label') !== 'Review-only patch') {
+      throw new Error('Review patch is not keyboard focusable and labelled')
+    }
     await wait(() => text('p', 'Test status is not run'))
     if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
     await signal(sessionStorage.getItem('native-smoke-running') ?
