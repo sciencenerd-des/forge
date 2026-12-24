@@ -31,7 +31,7 @@ export function Status({ value }: { value: string }) {
           ? 'accent'
           : ''
   return (
-    <span className={'badge ' + tone}>
+    <span className={'badge ' + tone} data-active={['checking', 'running'].includes(value) || undefined}>
       <i />
       {value.replaceAll('_', ' ')}
     </span>
