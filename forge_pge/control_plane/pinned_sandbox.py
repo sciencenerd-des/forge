@@ -113,7 +113,10 @@ def _validate_archive(content: bytes) -> None:
         raise ScopeUnavailable("Pinned archive is unreadable") from None
 
 
-def archive_commit(checkout: str, commit: str) -> bytes:
+def archive_commit(checkout: str, commit: str, *, target: str | None = None) -> bytes:
+    if target is not None and (not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", target)
+                               or any(part in {".", "..", ".git"} for part in target.lower().split("/"))):
+        raise ScopeUnavailable("Unsupported pinned archive path")
     if not OID.fullmatch(commit):
         raise ScopeUnavailable("Invalid pinned Git commit")
     root = Path(checkout)
@@ -123,7 +126,8 @@ def archive_commit(checkout: str, commit: str) -> bytes:
     process = None
     try:
         process = subprocess.Popen(
-            ["git", "--no-pager", "--git-dir=.git", "archive", "--format=tar", commit],
+            ["git", "--no-pager", "--git-dir=.git", "archive", "--format=tar", commit,
+             *(["--", target] if target is not None else [])],
             cwd=root, env=_clean_git_env(), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )

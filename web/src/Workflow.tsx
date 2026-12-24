@@ -17,6 +17,8 @@ function describe(task: InboxTask, codingChecked: boolean) {
     case 'complete':
       if (!receipt)
         return { current: 3, tone: 'halt', notes: ['Saved', 'Granted', 'Unknown', 'Missing'] }
+      if (receipt.status === 'review_ready')
+        return { current: 3, tone: 'focus', notes: ['Saved', 'Granted', 'Static only', 'Review ready'] }
       return {
         current: 3,
         tone: receipt.status === 'passed' ? 'pass' : 'halt',

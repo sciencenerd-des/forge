@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from . import coding_goal as coding
+from . import strata_review as strata
 from .database import Base, SessionLocal
 from .pinned_sandbox import (
     TEST_ACTION,
@@ -35,10 +36,11 @@ from .repo_watch import check_checkout
 from .repo_watch_schedule import project_checkout
 
 ACTION = "repo_watch.check_head.v1"
+CODING_ACTIONS = {coding.ACTION, strata.ACTION}
 router = APIRouter(prefix="/inbox", tags=["task inbox"])
 
 
-def local_key(request: Request) -> str:
+def local_key(request: Request, *, provider: str = "Unsloth") -> str:
     local = r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]{1,5})?"
     origin = request.headers.get("origin")
     if (
@@ -48,9 +50,13 @@ def local_key(request: Request) -> str:
         or request.headers.get("sec-fetch-site") not in (None, "same-origin")
     ):
         raise HTTPException(403, "Local console required")
-    keys = request.headers.getlist("x-forge-unsloth")
+    header = "x-forge-" + provider.lower()
+    other = "x-forge-strata" if provider == "Unsloth" else "x-forge-unsloth"
+    if request.headers.getlist(other):
+        raise HTTPException(400, "Use only the key header for the approved local provider.")
+    keys = request.headers.getlist(header)
     if len(keys) != 1 or not re.fullmatch(r"[!-~]{1,512}", keys[0]):
-        raise HTTPException(400, "A local Unsloth key is required")
+        raise HTTPException(400, f"A local {provider} key is required")
     return keys[0]
 
 
@@ -105,9 +111,10 @@ class SessionInput(Input):
 
 class TaskInput(Input):
     id: UUID
-    action: Literal["repo_watch.check_head.v1", "sandbox.pytest_tests.v1", "sandbox.coding_goal.v1"] = ACTION
+    action: Literal["repo_watch.check_head.v1", "sandbox.pytest_tests.v1", "sandbox.coding_goal.v1", "review.strata_python.v1"] = ACTION
     model: str | None = Field(default=None, min_length=1, max_length=512)
-    target: str | None = Field(default=None, min_length=1, max_length=43)
+    target: str | None = Field(default=None, min_length=1, max_length=150)
+    endpoint: str | None = Field(default=None, min_length=1, max_length=64)
     reasoning: Literal["low", "medium", "high", "xhigh"] | None = None
 
 
@@ -144,7 +151,7 @@ class SandboxScopeOut(BaseModel):
     commit: str
     archive_sha256: str
     archive_bytes: int
-    image_id: str
+    image_id: str | None
     command: str
     runner_sha256: str
     limits: dict[str, int]
@@ -162,7 +169,7 @@ class ReceiptOut(BaseModel):
     id: UUID
     project_id: str
     created_at: str
-    status: Literal["passed", "failed", "blocked"]
+    status: Literal["passed", "failed", "blocked", "review_ready"]
     reason: str | None
     commit: str | None
     checks: list[CheckOut]
@@ -292,10 +299,19 @@ def tasks(session_id: UUID, db: Session = Depends(db_session)) -> list[dict]:
 def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_session)) -> dict:
     session = require_session(db, session_id)
     key = str(body.id)
-    if body.action == coding.ACTION:
+    if body.action in CODING_ACTIONS:
         if not (body.model and body.target):
             raise HTTPException(422, "The model ID and editable module are required")
-    elif body.model is not None or body.target is not None or body.reasoning is not None:
+        if body.action == strata.ACTION:
+            if body.reasoning is not None or body.endpoint is None:
+                raise HTTPException(422, "Strata static review requires an endpoint and uses disabled reasoning.")
+            try:
+                address = strata.endpoint(body.endpoint)
+            except ScopeUnavailable as exc:
+                raise HTTPException(422, str(exc)) from None
+        elif body.endpoint is not None:
+            raise HTTPException(422, "Unsloth coding uses its fixed local endpoint.")
+    elif any(value is not None for value in (body.model, body.target, body.reasoning, body.endpoint)):
         raise HTTPException(422, "Model options require a coding task")
     existing = db.get(InboxTask, key)
     if existing is None:
@@ -303,14 +319,17 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
         scope = None
         created = now()
         expires = (datetime.fromisoformat(created) + timedelta(hours=24)).isoformat(timespec="microseconds")
-        if body.action in {TEST_ACTION, coding.ACTION}:
-            try:
-                scope = (coding.prepare(
-                    checkout, goal_id=session.id, run_id=key, goal=session.title,
-                    model=body.model, reasoning=body.reasoning, target=body.target, expires_at=expires)
-                    if body.action == coding.ACTION else prepare_scope(checkout))
-            except ScopeUnavailable as exc:
-                raise HTTPException(409, str(exc)) from None
+        try:
+            if body.action in CODING_ACTIONS:
+                options = dict(goal_id=session.id, run_id=key, goal=session.title, model=body.model,
+                               target=body.target, expires_at=expires)
+                scope = (strata.prepare(checkout, endpoint_url=address, **options)
+                         if body.action == strata.ACTION else
+                         coding.prepare(checkout, reasoning=body.reasoning, **options))
+            elif body.action == TEST_ACTION:
+                scope = prepare_scope(checkout)
+        except ScopeUnavailable as exc:
+            raise HTTPException(409, str(exc)) from None
         row = InboxTask(id=key, session_id=session.id, project_id=session.project_id,
                         checkout=checkout, action=body.action,
                         digest=digest_for(key, session.id, session.project_id, checkout, body.action, scope),
@@ -327,17 +346,19 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
             existing = db.get(InboxTask, key)
     if existing is None or existing.session_id != session.id or existing.action != body.action:
         raise HTTPException(409, "Task request ID already used with different scope")
-    if body.action == coding.ACTION:
+    if body.action in CODING_ACTIONS:
         options = existing.sandbox_job.scope["coding"]
-        if (options["model"], options["reasoning"], options["target"]) != (body.model, body.reasoning, body.target):
+        if ((options["model"], options["target"]) != (body.model, body.target)
+                or (options["endpoint"] != address if body.action == strata.ACTION
+                    else options["reasoning"] != body.reasoning)):
             raise HTTPException(409, "Task request ID already used with different model options")
     return task_public(existing)
 
 
 def check_scope(row: InboxTask, digest: str) -> None:
     scope = row.sandbox_job.scope if row.sandbox_job else None
-    if (row.action not in {ACTION, TEST_ACTION, coding.ACTION} or (row.action != ACTION) != (scope is not None)
-            or (row.action == coding.ACTION) != bool(scope and scope.get("coding"))
+    if (row.action not in {ACTION, TEST_ACTION, *CODING_ACTIONS} or (row.action != ACTION) != (scope is not None)
+            or (row.action in CODING_ACTIONS) != bool(scope and scope.get("coding"))
             or (row.action == coding.ACTION and (
                 scope["coding"]["run_id"] != row.id or scope["coding"]["goal_id"] != row.session_id
                 or scope["coding"]["expires_at"] != row.expires_at))
@@ -398,9 +419,9 @@ def run(session_id: UUID, task_id: UUID, body: ScopeInput,
     return _launch(session_id, task_id, body, db, None)
 
 
-def _coding_console(request):
+def _coding_console(request, action):
     try:
-        return local_key(request)
+        return local_key(request, provider="Strata" if action == strata.ACTION else "Unsloth")
     except HTTPException as exc:
         raise HTTPException(exc.status_code, exc.detail, headers={"Cache-Control": "no-store"}) from None
 
@@ -409,10 +430,10 @@ def _coding_console(request):
 def preflight(session_id: UUID, task_id: UUID, body: ScopeInput, request: Request, response: Response,
               db: Session = Depends(db_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    key = _coding_console(request)
     row = require_task(db, session_id, task_id)
+    key = _coding_console(request, row.action)
     check_scope(row, body.digest)
-    if row.action != coding.ACTION:
+    if row.action not in CODING_ACTIONS:
         raise HTTPException(409, "Readiness checks require an approved Python coding task.")
     prepared = _prepare_coding(db, row, session_id, task_id, body.digest, key)
     current = require_task(db, session_id, task_id)
@@ -421,14 +442,16 @@ def preflight(session_id: UUID, task_id: UUID, body: ScopeInput, request: Reques
     _check_preflight_deadline(prepared)
     return {"digest": body.digest, "input_tokens": prepared.input_tokens,
             "output_reserve": prepared.first_body["max_tokens"], "model_context": prepared.context,
-            "request_limit": min(prepared.context, coding.LIMITS["request_tokens"])}
+            "request_limit": strata.request_limit(prepared.context) if row.action == strata.ACTION
+            else min(prepared.context, coding.LIMITS["request_tokens"])}
 
 
 @router.post("/sessions/{session_id}/tasks/{task_id}/code", response_model=TaskOut, response_model_exclude_unset=True)
 def code(session_id: UUID, task_id: UUID, body: ScopeInput, request: Request, response: Response,
          db: Session = Depends(db_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return _launch(session_id, task_id, body, db, _coding_console(request))
+    row = require_task(db, session_id, task_id)
+    return _launch(session_id, task_id, body, db, _coding_console(request, row.action))
 
 
 def _preflight_http_error(exc):
@@ -459,11 +482,12 @@ def _check_coding_approval(db, row, session_id):
 def _prepare_coding(db, row, session_id, task_id, digest, key):
     _check_coding_approval(db, row, session_id)
     checkout, scope = row.checkout, dict(row.sandbox_job.scope)
+    check = strata.preflight if row.action == strata.ACTION else coding.preflight
     # Release the read transaction before contacting Docker and the model.
     # A revoke, expiry or competing claim can win while that I/O is in flight.
     db.rollback()
     try:
-        return coding.preflight(checkout, scope, key)
+        return check(checkout, scope, key)
     except coding.PreflightError as exc:
         current = require_task(db, session_id, task_id)
         check_scope(current, digest)
@@ -474,7 +498,7 @@ def _prepare_coding(db, row, session_id, task_id, digest, key):
 def _launch(session_id, task_id, body, db, key):
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
-    if (row.action == coding.ACTION) != (key is not None):
+    if (row.action in CODING_ACTIONS) != (key is not None):
         raise HTTPException(409, "Wrong launch route for this action")
     if row.state == "complete" or row.state == "checking" and row.action != ACTION:
         return task_public(row)
@@ -543,7 +567,8 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
     """Commit the one-shot launch claim before any generation or sandbox execution."""
     job = row.sandbox_job
     job.claimed_at = stamp
-    seconds = coding.LIMITS["claim_seconds"] if key is not None else 120
+    review_only = row.action == strata.ACTION
+    seconds = job.scope["limits"]["claim_seconds"] if key is not None else 120
     stop = time.monotonic() + seconds
     job.recover_after = (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat(timespec="microseconds")
     scope, task_id, checkout, deadline = dict(job.scope), row.id, row.checkout, job.recover_after
@@ -564,15 +589,20 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
         if key is not None:
             if prepared is None:
                 raise RuntimeError("Coding claim is missing fresh readiness evidence")
-            result = coding.execute(scope, digest, key, checkpoint, prepared)
+            execute = strata.execute if review_only else coding.execute
+            result = execute(scope, digest, key, checkpoint, prepared)
             checkpoint()
         else:
             result = run_pinned(checkout, scope, task_id, deadline)
     except coding.Stopped:
-        result = blocked(scope, "Coding claim cancelled or timed out. Outcome unknown.", "unconfirmed")
+        result = blocked(scope, "Coding claim cancelled or timed out. Outcome unknown.",
+                         "not_attempted" if review_only else "unconfirmed")
     except Exception:
-        result = blocked(scope, "Sandbox runner failed without verified evidence",
-                         "unconfirmed" if key is not None else cleanup_owned_container(scope, task_id))
+        if review_only:
+            result = blocked(scope, "Static review stopped without a verified patch.")
+        else:
+            result = blocked(scope, "Sandbox runner failed without verified evidence",
+                             "unconfirmed" if key is not None else cleanup_owned_container(scope, task_id))
     receipt = {"id": task_id, "project_id": project, "created_at": now(), **result}
     saved = db.execute(update(InboxTask).where(
         InboxTask.id == task_id, InboxTask.state == "checking", InboxTask.digest == digest,
@@ -590,7 +620,7 @@ def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
             db: Session = Depends(db_session)) -> dict:
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
-    if row.action not in {TEST_ACTION, coding.ACTION}:
+    if row.action not in {TEST_ACTION, *CODING_ACTIONS}:
         raise HTTPException(409, "Only interrupted sandbox claims can be recovered")
     if row.state == "complete":
         return task_public(row)
@@ -604,14 +634,20 @@ def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
 def cancel(session_id: UUID, task_id: UUID, body: ScopeInput, db: Session = Depends(db_session)) -> dict:
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
-    if row.action != coding.ACTION or row.state != "checking":
+    if row.action not in CODING_ACTIONS or row.state != "checking":
         raise HTTPException(409, "No active coding claim")
-    return _interrupt(db, row, body, "Cancellation requested. In-flight work and cleanup unconfirmed.")
+    reason = ("Cancellation requested. No patch will be published for this claim."
+              if row.action == strata.ACTION else "Cancellation requested. In-flight work and cleanup unconfirmed.")
+    return _interrupt(db, row, body, reason)
 
 
 def _interrupt(db, row, body, reason):
-    cleanup = ("unconfirmed" if row.action == coding.ACTION
-               else cleanup_owned_container(row.sandbox_job.scope, row.id))
+    if row.action == strata.ACTION:
+        cleanup = "not_attempted"
+    elif row.action == coding.ACTION:
+        cleanup = "unconfirmed"
+    else:
+        cleanup = cleanup_owned_container(row.sandbox_job.scope, row.id)
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
                **blocked(row.sandbox_job.scope, reason, cleanup)}
     saved = db.execute(update(InboxTask).where(

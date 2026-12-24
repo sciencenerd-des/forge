@@ -882,7 +882,8 @@
             "enum": [
               "passed",
               "failed",
-              "blocked"
+              "blocked",
+              "review_ready"
             ],
             "title": "Status",
             "type": "string"
@@ -1375,8 +1376,15 @@
             "type": "string"
           },
           "image_id": {
-            "title": "Image Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Id"
           },
           "limits": {
             "additionalProperties": {
@@ -1540,10 +1548,24 @@
             "enum": [
               "repo_watch.check_head.v1",
               "sandbox.pytest_tests.v1",
-              "sandbox.coding_goal.v1"
+              "sandbox.coding_goal.v1",
+              "review.strata_python.v1"
             ],
             "title": "Action",
             "type": "string"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint"
           },
           "id": {
             "format": "uuid",
@@ -1583,7 +1605,7 @@
           "target": {
             "anyOf": [
               {
-                "maxLength": 43,
+                "maxLength": 150,
                 "minLength": 1,
                 "type": "string"
               },

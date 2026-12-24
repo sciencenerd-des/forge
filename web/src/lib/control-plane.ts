@@ -39,7 +39,7 @@ export interface WatchReceipt {
   id: string
   project_id: string
   created_at: string
-  status: 'passed' | 'failed' | 'blocked'
+  status: 'passed' | 'failed' | 'blocked' | 'review_ready'
   reason: string | null
   commit: string | null
   scheduled_for?: string
@@ -55,7 +55,7 @@ export interface InboxSession {
   created_at: string
 }
 
-export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1'
+export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1'
 
 export interface CodingPreflight {
   digest: string
@@ -69,6 +69,7 @@ export interface CodingOptions {
   model: string
   target: string
   reasoning: string | null
+  endpoint?: string
 }
 
 interface CodingScope extends CodingOptions {
@@ -76,6 +77,9 @@ interface CodingScope extends CodingOptions {
   goal_id: string
   run_id: string
   endpoint: string
+  provider?: 'strata'
+  dialect?: string
+  execution?: 'static_review_only'
   candidate_runner_sha256: string
   prompt_sha256: string
 }
@@ -84,7 +88,9 @@ interface CodingReview {
   patch: string
   patch_sha256: string
   candidate_sha256: string
-  container_id: string
+  container_id?: string
+  execution?: "not_run"
+  syntax?: "compiled"
   input_tokens: number[]
   tools: string[]
 }
@@ -93,7 +99,7 @@ export interface SandboxScope {
   commit: string
   archive_sha256: string
   archive_bytes: number
-  image_id: string
+  image_id: string | null
   command: string
   runner_sha256: string
   limits: Record<string, number>
@@ -309,24 +315,24 @@ export class ControlPlaneClient {
       { method: 'POST', body: JSON.stringify({ digest }) })
   }
 
-  checkCoding(session: string, task: string, digest: string, key: string): Promise<CodingPreflight> {
-    return this.codingRequest<CodingPreflight>(session, task, digest, key, 'preflight', 40000)
+  checkCoding(session: string, task: string, digest: string, key: string, provider: 'unsloth' | 'strata' = 'unsloth'): Promise<CodingPreflight> {
+    return this.codingRequest<CodingPreflight>(session, task, digest, key, provider, 'preflight', 40000)
   }
 
-  runCoding(session: string, task: string, digest: string, key: string): Promise<InboxTask> {
-    return this.codingRequest<InboxTask>(session, task, digest, key, 'code', 370000)
+  runCoding(session: string, task: string, digest: string, key: string, provider: 'unsloth' | 'strata' = 'unsloth'): Promise<InboxTask> {
+    return this.codingRequest<InboxTask>(session, task, digest, key, provider, 'code', 370000)
   }
 
   private async codingRequest<T>(
     session: string, task: string, digest: string, key: string,
-    action: 'preflight' | 'code', timeout: number,
+    provider: 'unsloth' | 'strata', action: 'preflight' | 'code', timeout: number,
   ): Promise<T> {
     if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
       throw new Error('Local console required')
     }
     const path = '/inbox/sessions/' + encodeURIComponent(session) + '/tasks/' + encodeURIComponent(task)
     return this.request(path + '/' + action, {
-      method: 'POST', headers: { 'X-Forge-Unsloth': key }, body: JSON.stringify({ digest }),
+      method: 'POST', headers: { [provider === 'strata' ? 'X-Forge-Strata' : 'X-Forge-Unsloth']: key }, body: JSON.stringify({ digest }),
       redirect: 'error', mode: 'same-origin', signal: AbortSignal.timeout(timeout),
     })
   }

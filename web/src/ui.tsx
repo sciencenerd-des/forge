@@ -27,7 +27,7 @@ export function Status({ value }: { value: string }) {
             'Receipt unavailable',
           ].includes(value)
         ? 'bad'
-        : ['approved', 'checking', 'active', 'starting'].includes(value)
+        : ['approved', 'checking', 'active', 'starting', 'review_ready'].includes(value)
           ? 'accent'
           : ''
   return (
@@ -97,6 +97,7 @@ export function Receipt({
 }: {
   row: WatchReceipt & Pick<NonNullable<InboxTask['receipt']>, 'cleanup' | 'sandbox' | 'review'>
 }) {
+  const staticReview = row.sandbox?.coding?.execution === 'static_review_only'
   return (
     <section className="receipt stack" aria-label="Check receipt">
       <div className="spread">
@@ -104,13 +105,17 @@ export function Receipt({
         <Status value={row.status} />
       </div>
       <p>
-        {row.sandbox?.coding
+        {staticReview
           ? row.review
-            ? 'Review the patch and the recorded test results. Nothing was applied.'
-            : 'Forge could not confirm a tested candidate for review.'
-          : row.sandbox
-            ? 'Test process evidence only. Independent PGE verification is separate.'
-            : 'Git metadata only. No project tests were run.'}
+            ? 'Python syntax checked. Test status is not run. Review the proposed patch and run your tests separately.'
+            : 'Static review did not produce a patch. Project code and tests stayed unexecuted.'
+          : row.sandbox?.coding
+            ? row.review
+              ? 'Review the patch and the recorded test results. Nothing was applied.'
+              : 'Forge could not confirm a tested candidate for review.'
+            : row.sandbox
+              ? 'Test process evidence only. Independent PGE verification is separate.'
+              : 'Git metadata only. No project tests were run.'}
       </p>
       {row.reason && <p className="notice">{row.reason}</p>}
       {row.checks.map((check) => (
@@ -139,7 +144,9 @@ export function Receipt({
                 'Input tokens per turn': row.review.input_tokens.join(' · '),
                 'Patch SHA-256': row.review.patch_sha256,
                 'Candidate SHA-256': row.review.candidate_sha256,
-                'Test container': row.review.container_id,
+                ...(staticReview
+                  ? { Execution: 'Not run' }
+                  : { 'Test container': row.review.container_id }),
               }}
             />
           </details>
@@ -153,7 +160,7 @@ export function Receipt({
           ...(row.scheduled_for
             ? { Scheduled: date(row.scheduled_for) + (row.deferred ? ' · Deferred' : '') }
             : {}),
-          ...(row.cleanup
+          ...(row.cleanup && !staticReview
             ? { 'Container cleanup': row.cleanup + ' · Best effort, no automatic rerun' }
             : {}),
         }}

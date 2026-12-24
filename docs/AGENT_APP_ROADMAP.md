@@ -507,6 +507,42 @@ The synthetic hosted checks cover a broken module repaired before pytest,
 an ordinary failing test repaired after pytest and a collection failure
 without repair. Stage timings without raw prompt or output remain planned.
 
+### Docker-free Strata review
+
+Strata review is a separate task from Unsloth coding with Docker tests.
+Choose a registered Git checkout, one existing committed Python file, its goal,
+the exact canonical loaded Strata model ID, and the configured loopback
+endpoint. The default is http://127.0.0.1:8080/v1. A mistaken endpoint, a keyless
+server, an alias, an unloaded model, and missing or inconsistent counts block
+the task before the approval is spent. The API key is collected at readiness
+check and launch and is kept only for the current request.
+
+The [Strata reference](https://github.com/Niko1221/Strata/blob/b931c30634583e5db46bb8ef95433b13d588c249/docs/AI_REFERENCE.md)
+documents OpenAI-compatible chat. The pinned server source defines
+[loaded model metadata](https://github.com/Niko1221/Strata/blob/b931c30634583e5db46bb8ef95433b13d588c249/terminal/serve/server.py#L9799-L9826)
+and [count-only chat rendering](https://github.com/Niko1221/Strata/blob/b931c30634583e5db46bb8ef95433b13d588c249/terminal/serve/server.py#L10882-L10935).
+Forge uses that exact text-only OpenAI dialect with POST /tokenize and the
+same body sent to POST /v1/chat/completions. There are no images, tools,
+native tool calls, retained assistant turns or MCP. The reported count and
+context, loaded canonical identity, and completion usage must agree. The
+request ceiling is 12,288 tokens or the context less Strata's eight-token
+margin, whichever is smaller. Forge reserves 4,096 output tokens.
+
+A one-shot approved launch can request one read and one exact edit of the
+pinned file. Forge compiles the proposed text and compares it in memory. No
+module is imported or executed, no tests run, and no changes are written or
+applied. The durable receipt shows review ready and test status not run.
+Review the patch and run a separate trusted test workflow before applying.
+Other files in the checkout are outside scope. A cancelled or interrupted
+claim cannot publish a patch later or replay. Provider readiness can change
+after a successful check.
+
+The protocol tests use a scripted loopback Strata fixture and synthetic
+Git repository. They cover the normal browser entry point and failures
+without Docker. Compatibility with the actual installed Strata build and
+live Qwen output requires separate verification. This action does not
+support unknown count dialects or Strata in the Docker-tested workflow.
+
 ## Rust desktop and mobile application track (planned)
 
 **Decision:** build the application host and shared client core in Rust, retaining

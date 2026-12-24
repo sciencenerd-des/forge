@@ -206,6 +206,23 @@ def compare_archives(baseline: bytes, candidate: bytes, scope: dict, container_i
             or not sandbox.IMAGE_ID.fullmatch(str(scope.get("image_id", "")))
             or not CONTAINER_ID.fullmatch(container_id)):
         raise ReviewBlocked("Baseline or candidate identity mismatch")
+    return {**_compare_text(baseline, candidate, scope), "image_id": scope["image_id"],
+            "container_id": container_id, "provenance": "caller_observed_candidate"}
+
+
+def compare_static_archives(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, Any]:
+    """Review one in-memory edit without asserting any container or test evidence."""
+    if (_sha(baseline) != scope["archive_sha256"] or len(baseline) != scope["archive_bytes"]
+            or scope["image_id"] is not None):
+        raise ReviewBlocked("Baseline identity mismatch")
+    result = _compare_text(baseline, candidate, scope)
+    if ([change["path"] for change in result["changes"]] != [scope["coding"]["target"]]
+            or result["patch_bytes"] > scope["limits"]["patch_bytes"]):
+        raise ReviewBlocked("The candidate exceeds the approved edit scope")
+    return {**result, "provenance": "static_in_memory_review", "execution": "not_run"}
+
+
+def _compare_text(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, Any]:
     old, new = _files(baseline), _files(candidate)
     paths = sorted(set(old) | set(new))
     changed = [name for name in paths if old.get(name) != new.get(name)]
@@ -245,11 +262,10 @@ def compare_archives(baseline: bytes, candidate: bytes, scope: dict, container_i
     text = "".join(patch)
     return {"status": "review_only", "scope_digest": digest(scope),
             "run_id": scope.get("run_id"), "commit": scope.get("commit"),
-            "image_id": scope["image_id"], "container_id": container_id,
             "baseline_sha256": _sha(baseline), "candidate_sha256": _sha(candidate),
             "patch_sha256": _sha(text.encode("utf-8")), "patch_bytes": patch_bytes,
             "patch_lines": patch_lines, "changes": changes, "patch": text,
-            "applied": False, "provenance": "caller_observed_candidate"}
+            "applied": False}
 
 
 def _prepare(checkout: str, commit: str, path: str, replacement: bytes, run_id: str) -> tuple[dict, bytes]:

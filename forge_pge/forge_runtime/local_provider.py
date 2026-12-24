@@ -68,11 +68,15 @@ class LocalProvider:
     def _guard(self, conn: http.client.HTTPConnection):
         return nullcontext()
 
+    def _routes(self):
+        return {("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/chat/count_tokens")}
+
+    def _connection(self):
+        # Literal loopback, with no DNS, proxy, redirect handler or SDK fallback.
+        return http.client.HTTPConnection(HOST, PORT, timeout=self.timeout)
+
     def _request(self, method: str, path: str, body: dict | None = None) -> dict:
-        # HTTPConnection uses the literal IPv4 loopback address; no DNS name,
-        # proxy env, redirect handler, SDK fallback, or caller-supplied URL.
-        if (method, path) not in {("GET", "/v1/models"), ("POST", "/v1/chat/completions"),
-                                  ("POST", "/v1/chat/count_tokens")}:
+        if (method, path) not in self._routes():
             raise LocalProviderError("Unexpected local provider route")
         try:
             encoded = json.dumps(body, ensure_ascii=True, allow_nan=False).encode("utf-8") if body is not None else None
@@ -85,7 +89,7 @@ class LocalProvider:
             headers["Content-Type"] = "application/json"
         if self.bearer is not None:
             headers["Authorization"] = "Bearer " + self.bearer
-        conn = http.client.HTTPConnection(HOST, PORT, timeout=self.timeout)
+        conn = self._connection()
         try:
             with self._guard(conn):
                 conn.request(method, path, body=encoded, headers=headers)
@@ -151,7 +155,9 @@ class LocalProvider:
         return self._complete(body)
 
     def _complete(self, body: dict) -> str:
-        data = self._request("POST", "/v1/chat/completions", body)
+        return self._content(self._request("POST", "/v1/chat/completions", body))
+
+    def _content(self, data: dict) -> str:
         if data.get("model") != self.model_id:
             raise LocalProviderError("Local response did not identify the exact selected model")
         choices = data.get("choices")
