@@ -386,7 +386,8 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
                 return {"decision": "blocked", "cancelled": True}
         if goal_id and batch >= 8:
             if run_id:
-                update_run(project_id, run_id, status="blocked", terminal_reason="bound_batch_limit")
+                update_run(project_id, run_id, status="blocked", terminal_reason="bound_batch_limit",
+                           finished_at=_utcnow().isoformat(), exit_code=1)
             return {"decision": "blocked", "reason": "bound_batch_limit"}
         batch += 1
         if run_id:
@@ -585,16 +586,17 @@ def main() -> None:
     _validate_run_selection(args.project, args.goal_id, args.run_id)
     if args.goal_id and args.run_id:
         verify_bound_runner(args.project, args.goal_id, args.run_id)
+    exit_code = 0
     try:
         result = run_pge(args.project, args.goal, args.desc, args.run_id, goal_id=args.goal_id)
+        current_decision = (result or {}).get("decision", "complete")
+        exit_code = 1 if current_decision == "blocked" else 0
         if args.run_id:
-            current_decision = (result or {}).get("decision", "complete")
-            current = load_run_state().get(args.project, {})
-            if current.get("run_id") == args.run_id and current.get("status") not in ("blocked", "stopped", "unknown", "failed"):
-                update_run(args.project, args.run_id, status="blocked" if current_decision == "blocked" else "completed",
-                           final_decision=current_decision,
-                           cycles_to_done=current.get("batches_used"),
-                           finished_at=_utcnow().isoformat(), exit_code=0)
+            from forge_pge.pge_launcher import finalize_run
+            finalize_run(
+                args.project, args.run_id, decision=current_decision,
+                exit_code=exit_code, finished_at=_utcnow().isoformat(),
+            )
     except BaseException as exc:
         if args.run_id:
             update_run(args.project, args.run_id, status="failed",
@@ -602,6 +604,8 @@ def main() -> None:
                        traceback=traceback.format_exc()[-12000:],
                        finished_at=_utcnow().isoformat(), exit_code=1)
         raise
+    if exit_code:
+        raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
