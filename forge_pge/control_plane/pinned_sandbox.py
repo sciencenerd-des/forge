@@ -227,8 +227,10 @@ def cleanup_owned_container(scope: dict, task_id: str) -> str:
 
 
 
-def _bounded_container(args: list[str], archive: bytes) -> tuple[int, bytes]:
+def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 128) -> tuple[int, bytes]:
     """Bound both stdin and untrusted stdout; never buffer test logs."""
+    if not 1 <= output_limit <= 4 * 1024 * 1024:
+        raise ScopeUnavailable("Unsupported container output limit")
     process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, env=_docker_env())
     assert process.stdin is not None and process.stdout is not None
@@ -259,7 +261,7 @@ def _bounded_container(args: list[str], archive: bytes) -> tuple[int, bytes]:
                             key.fileobj.close()
                     else:
                         try:
-                            chunk = os.read(key.fd, 129)
+                            chunk = os.read(key.fd, min(65536, output_limit + 1))
                         except BlockingIOError:
                             continue
                         if not chunk:
@@ -267,7 +269,7 @@ def _bounded_container(args: list[str], archive: bytes) -> tuple[int, bytes]:
                             key.fileobj.close()
                         else:
                             result.extend(chunk)
-                            if len(result) > 128:
+                            if len(result) > output_limit:
                                 raise ScopeUnavailable("Container emitted unexpected output")
         return process.wait(timeout=max(0.1, end - time.monotonic())), bytes(result)
     finally:

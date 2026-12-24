@@ -363,3 +363,65 @@ or the user's Mac. The final approved PGE milestone must bind the exact
 credential-free endpoint/model/input digest to the durable claim, acquire
 separate ephemeral auth only for that run, execute on a pinned isolated
 snapshot, and present a bounded review-only diff without host mutation.
+
+### Milestone: bounded review-only artifact from a fresh sandbox
+
+There is now a separate **internal** text-review primitive, not a public
+inbox action or a general coding run. A trusted future caller uses
+`prepare_text_review(checkout, commit, path, replacement_bytes, run_id)`
+to bind exact commit and archive hash/size, real local image ID, one
+portable relative regular-file path, old and proposed content hashes,
+runner hash and limits to a distinct review scope. After specific operator
+approval, the caller supplies the scope digest and replacement bytes to
+`run_text_review`. It reconstructs the approved commit (even if HEAD has
+changed), checks the exact digest and replacement, and refuses substituted
+inputs before creating a container. The digest is a scope integrity check,
+not an authentication or durable one-shot approval token. This internal
+primitive must be connected to the existing inbox claim/approval ledger
+before it is exposed to an agent or general user; retries are not managed
+by this code.
+
+The review harness performs one trusted text replacement only, with no
+repository code execution or model calls. It creates a uniquely named
+fresh local Docker container by immutable image ID, with no pull, network,
+host bind, Docker socket mount, host shell fallback, new privileges or
+capabilities. Before starting, inspect verifies the actual container ID,
+image/claim labels and observed isolation configuration (non-root, no
+network, read-only root, two limited non-executable tmpfs locations, no
+host mounts, dropped capabilities, no privilege escalation, CPU/memory/
+PID limits). The input is the approved archive plus bounded replacement
+bytes via stdin, not a shell argument or persistent environment. The
+trusted container script verifies the edit hashes, changes the isolated
+file, and streams a bounded candidate archive. No host checkout extraction,
+writes, sync, apply, commit or merge occur. The runner has a 30-second
+container watchdog, bounded client I/O and exact-ID best-effort cleanup;
+if cleanup cannot be confirmed, the result is blocked and no patch is
+issued. A timed-out creation cannot guarantee that daemon work never began.
+
+The pure archive comparator refuses noncanonical, nonportable, duplicate
+or case-colliding paths; traversal, links, special entries, unsafe mode
+changes, changed binary, invalid UTF-8, control characters, over-limit
+files/lines/patch or trailing archive junk produce a blocked result.
+Unchanged binary data is never rendered. Limits are 4 MiB per archive,
+512 entries, 128 KiB and 2,000 lines per changed file, 16 changed files,
+256 KiB and 4,000 lines of patch. The deterministic review-only JSON
+contains commit, scope hash, run ID, observed container and image IDs,
+baseline/candidate/patch hashes, mode/content hash change manifest and a
+bounded unified text patch. It records `applied: false`. Pure comparator
+provenance is explicitly marked caller-observed, not independent
+attestation. Only the fixed fresh-container runner can issue the
+fresh-container-observed receipt, and only when its single intended
+replacement is the sole changed file. A generic untrusted candidate must
+not be treated as verified sandbox output simply because its hash matches.
+
+The existing long-lived PGE sandbox still has a different launch/network/
+sync lifecycle. This primitive deliberately does not import its workspace
+mirror or expose a general user action. Next: connect one durable
+approved PGE run to a newly isolated snapshot workspace and a narrow
+local-model bridge, enforce operator-only artifact egress and total
+budget/cancellation, then present this review artifact through the
+existing Tasks UI. Do not auto-apply the patch. The actual hosted
+Docker test builds the existing local image and proves the fixed
+trusted synthetic candidate remains tied to the old commit after HEAD
+moves, with the host checkout unchanged and the fresh container removed.
+It is not an actual autonomous coding/model test or a Mac validation.
