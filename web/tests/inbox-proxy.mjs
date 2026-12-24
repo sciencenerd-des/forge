@@ -51,11 +51,15 @@ try {
   const id = '00000000-0000-4000-9000-000000000001'
   const path = '/api/inbox/sessions/' + id + '/tasks/' + id
   const launch = { method: 'POST', headers: { Origin: origin, 'X-Forge-Unsloth': 'fixture-only' } }
-  for (const suffix of ['/run', '/code?alias', '/code/', '/cancel']) {
+  for (const suffix of ['/run', '/code?alias', '/code/', '/cancel', '/preflight?alias', '/preflight/']) {
     assert.equal((await fetch(origin + path + suffix, launch)).status, 403)
   }
   assert.equal((await fetch(origin + path + '/code', launch)).status, 200)
-  assert.equal(forwarded, 3)
+  assert.equal((await fetch(origin + path + '/preflight', launch)).status, 200)
+  assert.equal((await fetch(origin + path + '/preflight', {
+    ...launch, headers: { ...launch.headers, Origin: 'https://example.invalid' },
+  })).status, 403)
+  assert.equal(forwarded, 4)
   console.log('PASS Vite proxy local/same-origin gate and encoded-path aliases')
 } finally {
   if (child.exitCode === null) {

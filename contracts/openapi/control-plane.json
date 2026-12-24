@@ -638,6 +638,39 @@
         "title": "LocalResult",
         "type": "object"
       },
+      "PreflightOut": {
+        "properties": {
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model_context": {
+            "title": "Model Context",
+            "type": "integer"
+          },
+          "output_reserve": {
+            "title": "Output Reserve",
+            "type": "integer"
+          },
+          "request_limit": {
+            "title": "Request Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "input_tokens",
+          "output_reserve",
+          "model_context",
+          "request_limit"
+        ],
+        "title": "PreflightOut",
+        "type": "object"
+      },
       "ProviderListOut": {
         "properties": {
           "profiles": {
@@ -2589,6 +2622,74 @@
           }
         ],
         "summary": "Decide",
+        "tags": [
+          "task inbox"
+        ]
+      }
+    },
+    "/inbox/sessions/{session_id}/tasks/{task_id}/preflight": {
+      "post": {
+        "operationId": "preflight_inbox_sessions__session_id__tasks__task_id__preflight_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreflightOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Preflight",
         "tags": [
           "task inbox"
         ]

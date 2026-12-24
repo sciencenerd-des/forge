@@ -56,6 +56,14 @@ export interface InboxSession {
 
 export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1'
 
+export interface CodingPreflight {
+  digest: string
+  input_tokens: number
+  output_reserve: number
+  model_context: number
+  request_limit: number
+}
+
 export interface CodingOptions {
   model: string
   target: string
@@ -300,13 +308,25 @@ export class ControlPlaneClient {
       { method: 'POST', body: JSON.stringify({ digest }) })
   }
 
-  async runCoding(session: string, task: string, digest: string, key: string): Promise<InboxTask> {
+  checkCoding(session: string, task: string, digest: string, key: string): Promise<CodingPreflight> {
+    return this.codingRequest<CodingPreflight>(session, task, digest, key, 'preflight', 40000)
+  }
+
+  runCoding(session: string, task: string, digest: string, key: string): Promise<InboxTask> {
+    return this.codingRequest<InboxTask>(session, task, digest, key, 'code', 370000)
+  }
+
+  private async codingRequest<T>(
+    session: string, task: string, digest: string, key: string,
+    action: 'preflight' | 'code', timeout: number,
+  ): Promise<T> {
     if (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
       throw new Error('Local console required')
     }
-    return this.request("/inbox/sessions/" + encodeURIComponent(session) + "/tasks/" + encodeURIComponent(task) + '/code', {
+    const path = '/inbox/sessions/' + encodeURIComponent(session) + '/tasks/' + encodeURIComponent(task)
+    return this.request(path + '/' + action, {
       method: 'POST', headers: { 'X-Forge-Unsloth': key }, body: JSON.stringify({ digest }),
-      redirect: 'error', mode: 'same-origin', signal: AbortSignal.timeout(350000),
+      redirect: 'error', mode: 'same-origin', signal: AbortSignal.timeout(timeout),
     })
   }
 

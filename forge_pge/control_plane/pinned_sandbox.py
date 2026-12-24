@@ -81,6 +81,10 @@ class ScopeUnavailable(ValueError):
     pass
 
 
+class ScopeTimeout(ScopeUnavailable):
+    """A required read-only sandbox check exceeded its deadline."""
+
+
 def _clean_git_env() -> dict[str, str]:
     return {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_SYSTEM": os.devnull, "GIT_TERMINAL_PROMPT": "0",
@@ -170,7 +174,9 @@ def local_image() -> str:
         response = subprocess.run([*base, "image", "inspect", "--format={{.Id}}", IMAGE_TAG],
                                   env=_docker_env(), stdin=subprocess.DEVNULL, capture_output=True,
                                   text=True, timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise ScopeTimeout("Local Docker sandbox image check timed out") from None
+    except OSError:
         raise ScopeUnavailable("Local Docker sandbox image unavailable") from None
     identity = response.stdout.strip()
     if response.returncode or not IMAGE_ID.fullmatch(identity):

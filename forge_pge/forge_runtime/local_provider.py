@@ -23,6 +23,16 @@ class LocalProviderError(RuntimeError):
     """The exact explicitly selected local provider could not be used."""
 
 
+class LocalProviderHTTPError(LocalProviderError):
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"Local provider returned HTTP {status}; no fallback")
+
+
+class LocalProviderTimeout(LocalProviderError):
+    """The loopback server did not respond within the request timeout."""
+
+
 @dataclass(frozen=True)
 class LocalProvider:
     model_id: str
@@ -82,7 +92,7 @@ class LocalProvider:
                 with conn.getresponse() as response:
                     if response.status != 200:
                         # Never log the response body, Location header or bearer.
-                        raise LocalProviderError(f"Local provider returned HTTP {response.status}; no fallback")
+                        raise LocalProviderHTTPError(response.status)
                     raw = response.read(MAX_BYTES + 1)
                     if len(raw) > MAX_BYTES:
                         raise LocalProviderError("Local provider response exceeds byte limit")
@@ -90,6 +100,8 @@ class LocalProvider:
                     if not isinstance(data, dict):
                         raise LocalProviderError("Invalid local response object")
                     return data
+        except TimeoutError:
+            raise LocalProviderTimeout("Local provider request timed out") from None
         except (OSError, http.client.HTTPException, UnicodeError, ValueError):
             raise LocalProviderError("Local provider request failed or returned invalid JSON; no fallback") from None
         finally:
@@ -109,7 +121,8 @@ class LocalProvider:
             raise LocalProviderError("Requested model is not explicitly reported loaded; refusing model switch")
         return loaded
 
-    def chat(self, messages: list[dict[str, Any]], *, max_tokens: int, schema: dict | None = None) -> str:
+    def _chat_body(self, messages: list[dict[str, Any]], *, max_tokens: int, schema: dict | None = None) -> dict:
+        """Construct the exact body used for generation and any prior count."""
         if type(max_tokens) is not int or not 1 <= max_tokens <= 8192:
             raise LocalProviderError("Local output token limit must be between 1 and 8192")
         body: dict[str, Any] = {
@@ -128,9 +141,16 @@ class LocalProvider:
         elif self.reasoning_effort is not None:
             # Other models keep their own sampling defaults.
             body["reasoning_effort"] = self.reasoning_effort
+        return body
+
+    def chat(self, messages: list[dict[str, Any]], *, max_tokens: int, schema: dict | None = None) -> str:
+        body = self._chat_body(messages, max_tokens=max_tokens, schema=schema)
         # Studio may list downloaded but unloaded models. Recheck residency
         # before every prompt; a missing flag never authorizes a load.
         self.verify_model(require_loaded=True)
+        return self._complete(body)
+
+    def _complete(self, body: dict) -> str:
         data = self._request("POST", "/v1/chat/completions", body)
         if data.get("model") != self.model_id:
             raise LocalProviderError("Local response did not identify the exact selected model")

@@ -8,7 +8,7 @@ import {
   GitBranch,
   ShieldCheck,
 } from 'lucide-react'
-import type { InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
+import type { CodingPreflight, InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
 import {
   api,
   codingAction,
@@ -368,7 +368,7 @@ export default function Goals({
   )
 }
 
-type Transition = 'approve' | 'deny' | 'revoke' | 'run' | 'recover'
+type Transition = 'approve' | 'deny' | 'revoke' | 'check' | 'run' | 'recover'
 export function Task({
   task,
   disabled,
@@ -379,6 +379,7 @@ export function Task({
   refresh: () => Promise<void>
 }) {
   const { busy, error, perform } = useOperation()
+  const [readiness, setReadiness] = useState<CodingPreflight>()
   const [pending, setPending] = useState<Transition>()
   const { session_id, id, digest, sandbox, state, receipt } = task
   const coding = sandbox?.coding
@@ -390,10 +391,21 @@ export function Task({
       (task.action === codingAction && coding?.run_id === id && coding.goal_id === session_id)) &&
     (!receipt || !!receipt.sandbox === !!sandbox)
   const active = state === 'pending' || state === 'approved'
+  const ready = state === 'approved' && readiness?.digest === digest
   function change(action: Transition) {
     setPending(action)
     void perform(async () => {
-      if (action === 'run' && coding) {
+      if (action === 'check') {
+        setReadiness(undefined)
+        const key = secret.current?.value ?? ''
+        if (!key) {
+          secret.current?.focus()
+          throw new Error('Enter the local Unsloth key to check readiness.')
+        }
+        setReadiness(await api.checkCoding(session_id, id, digest, key))
+      } else if (action === 'run' && coding) {
+        if (!ready) throw new Error('Check coding readiness before launch.')
+        setReadiness(undefined)
         const key = secret.current?.value ?? ''
         if (!key) {
           throw new Error('Enter the local key for this launch.')
@@ -497,9 +509,26 @@ export function Task({
                 type="password"
                 autoComplete="off"
                 maxLength={512}
+                onChange={() => setReadiness(undefined)}
                 disabled={busy || disabled}
               />
             </label>
+          )}
+          {state === 'approved' && coding && (
+            <div role="status">
+              {ready && readiness ? (
+                <p>
+                  Readiness checked. The first prompt uses{' '}
+                  <strong>{readiness.input_tokens.toLocaleString()}</strong> tokens with{' '}
+                  <strong>{readiness.output_reserve.toLocaleString()}</strong> reserved for output. The
+                  effective request limit is <strong>{readiness.request_limit.toLocaleString()}</strong>{' '}
+                  tokens (model context {readiness.model_context.toLocaleString()}). Forge checks again
+                  at launch.
+                </p>
+              ) : (
+                <p>Check the local sandbox, loaded model, and first prompt budget before launch.</p>
+              )}
+            </div>
           )}
           <div className="row">
             {state === 'pending' && (
@@ -518,7 +547,20 @@ export function Task({
             )}
             {state === 'approved' && (
               <>
-                <button className="primary" disabled={busy || disabled} onClick={() => change('run')}>
+                {coding && (
+                  <button
+                    className={ready ? undefined : 'primary'}
+                    disabled={busy || disabled}
+                    onClick={() => change('check')}
+                  >
+                    Check coding readiness
+                  </button>
+                )}
+                <button
+                  className={coding && !ready ? undefined : 'primary'}
+                  disabled={busy || disabled || (!!coding && !ready)}
+                  onClick={() => change('run')}
+                >
                   Run approved {coding ? 'coding task' : sandbox ? 'test' : 'check'}
                 </button>
                 <button disabled={busy || disabled} onClick={() => change('revoke')}>
@@ -546,7 +588,11 @@ export function Task({
           </div>
           {busy && state !== 'checking' && !receipt && (
             <p role="status">
-              {pending === 'run' ? 'Run requested. Waiting for saved receipt…' : 'Updating task…'}
+              {pending === 'check'
+                ? 'Checking the sandbox and counting the first prompt…'
+                : pending === 'run'
+                  ? 'Run requested. Waiting for saved receipt…'
+                  : 'Updating task…'}
             </p>
           )}
           <Alert>{error || cancellation.error}</Alert>
