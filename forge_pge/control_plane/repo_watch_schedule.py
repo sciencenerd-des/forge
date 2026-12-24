@@ -88,14 +88,27 @@ def run_due_once(now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
     with SessionLocal() as db:
         plan = db.scalars(select(WatchSchedule)).all()
+    candidates = []
     for row in plan:
         try:
             due = latest_due(row.local_time, row.zone, datetime.fromisoformat(row.enabled_since), now)
             if due is None:
                 continue
             occurrence = uuid5(NAMESPACE_URL, f"forge.repo-watch/{row.revision}/{due.isoformat()}")
-            # The store's unique occurrence ID is the concurrency boundary.
-            # A deleted checkout still gets an honest blocked receipt.
+            candidates.append((row, due, occurrence))
+        except Exception:
+            LOGGER.warning("Repo Watch skipped an unverified schedule occurrence")
+    if not candidates:
+        return
+    # Batch-check already-recorded occurrences to keep idle polls O(1) queries.
+    occurrence_ids = [str(occ) for _, _, occ in candidates]
+    with SessionLocal() as db:
+        existing_ids = set(db.scalars(select(WatchReceipt.id).where(WatchReceipt.id.in_(occurrence_ids))))
+    for row, due, occurrence in candidates:
+        if str(occurrence) in existing_ids:
+            continue
+        try:
+            # Re-verify the schedule revision right before recording in case it changed mid-poll.
             with SessionLocal() as db:
                 current = db.get(WatchSchedule, row.project_id)
                 if current is None or current.revision != row.revision:

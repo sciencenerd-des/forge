@@ -276,10 +276,19 @@ export class ControlPlaneClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const isPost = (init.method ?? 'GET').toUpperCase() === 'POST'
+    const timeoutMs = path.endsWith('/run')
+        || path.includes('/local-model')
+        || (isPost && (path.endsWith('/tasks') || path.endsWith('/check') || path === '/runtime/runs/start'))
+      ? 125000
+      : 15000
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const signal = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout
     const response = await fetch(`${this.baseUrl}${path}`, {
-      signal: AbortSignal.timeout(init.method ? 125000 : 12000),
-      cache: 'no-store',
       ...init,
+      redirect: 'error',
+      cache: 'no-store',
+      signal,
       headers: {
         ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
         'Content-Type': 'application/json',
@@ -287,8 +296,9 @@ export class ControlPlaneClient {
       },
     })
     if (!response.ok) {
-      const { detail } = await response.json().catch(() => ({}))
-      const message = typeof detail === 'string' ? detail.slice(0, 500) : 'Control plane unavailable'
+      const body = await response.json().catch(() => ({}))
+      const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined
+      const message = typeof detail === 'string' && detail ? detail.slice(0, 500) : 'Request rejected'
       throw new Error(`${message} (HTTP ${response.status})`)
     }
     return response.json() as Promise<T>

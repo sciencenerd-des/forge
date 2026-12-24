@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   CalendarClock,
@@ -52,15 +52,24 @@ export default function App() {
     (detail && page.id === 'goals') || page.id === 'approvals' || page.id === 'runs' ? 5000 : 30000,
   )
   const [updating, setUpdating] = useState(false)
-  const count =
-    (approvals.data?.length ?? 0) +
-    (goals.data?.flatMap((g) => g.tasks.filter((t) => t.state === 'pending')).length ?? 0)
+  const count = useMemo(
+    () =>
+      (approvals.data?.length ?? 0) +
+      (goals.data?.reduce(
+        (sum, g) => sum + g.tasks.reduce((n, t) => n + (t.state === 'pending' ? 1 : 0), 0),
+        0,
+      ) ?? 0),
+    [approvals.data, goals.data],
+  )
   const partial = goals.data?.some((g) => g.unavailable)
   const health = system.error ? 'offline' : (system.data?.control_plane.status ?? 'connecting')
   const offline = !!system.error
   const stale = offline || !!goals.error || !goals.data
   const current = goals.data?.find((g) => g.id === detail)
-  const names = new Map(projects.data?.map((p) => [p.id, p.name]))
+  const names = useMemo(
+    () => new Map(projects.data?.map((p) => [p.id, p.name])),
+    [projects.data],
+  )
   const showingGoals = ['goals', 'approvals', 'runs'].includes(page.id)
 
   useEffect(() => {
