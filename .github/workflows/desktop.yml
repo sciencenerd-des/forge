@@ -34,7 +34,7 @@ jobs:
           FORGE_DESKTOP_TEST_PYTHON="$(command -v python)" cargo test --locked --no-default-features --lib \
             --manifest-path apps/forge-desktop/src-tauri/Cargo.toml
   desktop:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
