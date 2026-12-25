@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { CalendarClock, GitBranch } from 'lucide-react'
 import type { ProjectSummary, WatchReceipt } from '../lib/control-plane'
-import { api, date, useFeed, useOperation } from '../lib/workspace'
+import { api, date, newRequestId, useFeed, useOperation } from '../lib/workspace'
 import { Alert, Empty, Heading, Receipt, Status } from '../ui'
 import LocalModel from './LocalModel'
 
@@ -33,7 +33,7 @@ export default function RepoWatch({
   const zone = draft?.zone ?? plan?.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
   const checkout = projects.find((p) => p.id === project)?.repo_path
   function run() {
-    const id = pending || crypto.randomUUID()
+    const id = pending || newRequestId()
     setPending(id)
     setLast(undefined)
     void perform(async () => {

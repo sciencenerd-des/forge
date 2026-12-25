@@ -6,6 +6,16 @@ export const gitAction = 'repo_watch.check_head.v1'
 export const strataAction = 'review.strata_python.v1'
 export const codingAction = 'sandbox.coding_goal.v1'
 export const testAction = 'sandbox.pytest_tests.v1'
+export function newRequestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  // Some system WebViews expose getRandomValues without randomUUID on
+  // custom app origins. Preserve the standard version and variant bits.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
 export const date = (stamp: string) =>
   new Date(stamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 export const taskName = (task: InboxTask) =>

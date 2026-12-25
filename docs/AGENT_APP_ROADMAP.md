@@ -577,6 +577,22 @@ before migrating. Swift/Kotlin platform glue is permitted for OS APIs where need
   and Docker smoke, signed build integrity and reproducible release instructions.
   Verify Windows/Linux separately; platform support is a target, not a current claim.
 
+#### Desktop host implementation and verification
+
+The macOS ARM64 beta candidate is under apps/forge-desktop. Tauri packages the
+React console and uses a trusted, explicitly configured Forge Python runtime.
+It uses its own app data directory and SQLite database. The Rust host owns
+startup, authenticated readiness and shutdown of its child. The console uses
+typed IPC operations scoped to the embedded window. The sidecar also limits its
+HTTP routes to the desktop workflow. Model credentials are read from macOS
+Keychain in Rust. The console never receives their values.
+
+The macOS workflow builds a production application bundle and a separate
+disposable test bundle. The native smoke exercises an approved synthetic
+Strata goal through the actual WebView, a saved review-only receipt, reload,
+relaunch and shutdown. Live model compatibility and the seven-day dogfood
+window are separate requirements. See the [desktop setup guide](../apps/forge-desktop/README.md).
+
 ### Mobile companion (iOS and Android)
 
 - Reuse Rust client/contract code and the shared UI with a mobile-appropriate

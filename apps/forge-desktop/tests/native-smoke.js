@@ -1,0 +1,69 @@
+// Inserted only into the disposable CI smoke bundle. The downloadable bundle
+// is built from the normal frontend and does not contain this test driver.
+(async () => {
+  const goal = 'Correct the synthetic remaining allowance.'
+  const expected = 'return requested - used'
+  const invoke = (...args) => window.__TAURI_INTERNALS__.invoke(...args)
+  const deadline = Date.now() + 75000
+  async function wait(get) {
+    while (Date.now() < deadline) {
+      const value = get()
+      if (value) return value
+      await new Promise((resolve) => setTimeout(resolve, 75))
+    }
+    throw new Error('Native smoke timed out')
+  }
+  const text = (selector, value) => [...document.querySelectorAll(selector)]
+    .find((node) => node.textContent.trim().includes(value) && !node.disabled)
+  const button = (label) => wait(() => [...document.querySelectorAll('button')]
+    .find((node) => node.textContent.trim() === label && !node.disabled))
+  async function fill(selector, value, event = 'input') {
+    const node = await wait(() => document.querySelector(selector))
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value)
+    node.dispatchEvent(new Event(event, { bubbles: true }))
+  }
+  async function signal(title) {
+    const result = await invoke('desktop_request', { request: {
+      op: 'create_session', body: { id: '80936c0e-0b28-4600-9000-' + (title.includes('relaunch') ? '000000000002' : '000000000001'),
+      project_id: 'fixture', title },
+    } })
+    if (result.status !== 201) throw new Error('Cannot save native smoke checkpoint')
+  }
+  if (localStorage.getItem('native-smoke-goal')) {
+    location.hash = localStorage.getItem('native-smoke-goal')
+    const patch = await wait(() => text('pre', expected))
+    patch.focus()
+    if (document.activeElement !== patch || patch.getAttribute('aria-label') !== 'Review-only patch') {
+      throw new Error('Review patch is not keyboard focusable and labelled')
+    }
+    await wait(() => text('p', 'Test status is not run'))
+    if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
+    await signal(sessionStorage.getItem('native-smoke-running') ?
+      'Native smoke confirmed reload' : 'Native smoke confirmed relaunch')
+    return
+  }
+  // Native configuration produces the registered project without web fixtures.
+  await wait(() => document.querySelector('[aria-label=Project] option[value=fixture]'))
+  await fill('#title', goal)
+  const choice = await wait(() => document.querySelector('input[value="review.strata_python.v1"]'))
+  choice.click()
+  await fill('input[value="http://127.0.0.1:8080/v1"]', 'http://127.0.0.1:18991/v1')
+  await fill('input[placeholder="example.py"]', 'accounting.py')
+  await fill('input[placeholder="Exact loaded model ID"]', 'fixture-desktop-qwen')
+  await fill('select[aria-label=Project]', 'fixture', 'change')
+  ;(await button('Review scope')).click()
+  ;(await button('Approve Strata review')).click()
+  if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
+  ;(await button('Check coding readiness')).click()
+  await wait(() => text('p', 'Readiness checked'))
+  ;(await button('Run approved review')).click()
+  await wait(() => text('pre', expected))
+  await wait(() => text('p', 'Test status is not run'))
+  localStorage.setItem('native-smoke-goal', location.hash)
+  sessionStorage.setItem('native-smoke-running', 'yes')
+  location.reload()
+})().catch((error) => {
+  const message = document.createElement('p')
+  message.textContent = 'Native smoke failure · ' + String(error)
+  document.body.append(message)
+})

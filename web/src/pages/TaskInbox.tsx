@@ -1,3 +1,4 @@
+import { desktop } from '../lib/desktop'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
@@ -15,6 +16,7 @@ import {
   date,
   gitAction,
   goalUrl,
+  newRequestId,
   strataAction,
   taskName,
   taskState,
@@ -99,7 +101,7 @@ export default function Goals({
       let session = goal
       if (!session) {
         const key = JSON.stringify([selected, title.trim()])
-        if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
+        if (request.current?.key !== key) request.current = { key, id: newRequestId() }
         const row = await api.createInboxSession(request.current.id, selected, title.trim())
         session = { ...row, tasks: [] }
         setSaved(session)
@@ -107,7 +109,7 @@ export default function Goals({
       try {
         if (!draftOnly) {
           const key = JSON.stringify([session.id, action, options])
-          if (taskRequest.current?.key !== key) taskRequest.current = { key, id: crypto.randomUUID() }
+          if (taskRequest.current?.key !== key) taskRequest.current = { key, id: newRequestId() }
           await api.createInboxTask(session.id, taskRequest.current.id, action, options)
           taskRequest.current = undefined
         }
@@ -431,7 +433,7 @@ export function Task({
       if (action === 'check') {
         setReadiness(undefined)
         const key = secret.current?.value ?? ''
-        if (!key) {
+        if (!key && !desktop) {
           secret.current?.focus()
           throw new Error('Enter the local ' + providerName + ' key to check readiness.')
         }
@@ -440,7 +442,7 @@ export function Task({
         if (!ready) throw new Error('Check coding readiness before launch.')
         setReadiness(undefined)
         const key = secret.current?.value ?? ''
-        if (!key) {
+        if (!key && !desktop) {
           throw new Error('Enter the local key for this launch.')
         }
         if (secret.current) secret.current.value = ''
@@ -538,7 +540,10 @@ export function Task({
               blocked result.
             </p>
           )}
-          {state === 'approved' && coding && (
+          {state === 'approved' && coding && desktop && (
+            <p>The desktop reads the {providerName} key from macOS Keychain.</p>
+          )}
+          {state === 'approved' && coding && !desktop && (
             <label>
               {providerName} key for this run
               <input
