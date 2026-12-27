@@ -116,3 +116,76 @@ fn rust_owns_real_python_and_persists_an_approved_git_receipt() {
     drop(second);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn isolated_import_and_config_failures_recover_in_same_runtime() {
+    let Ok(python) = std::env::var("FORGE_DESKTOP_TEST_PYTHON") else {
+        eprintln!("Set FORGE_DESKTOP_TEST_PYTHON to run the managed recovery smoke.");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!(
+        "forge-recovery-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let data = root.join("app");
+    let venv = root.join("empty-venv");
+    fs::create_dir_all(&data).unwrap();
+    let mut runtime = Runtime::new(data.clone());
+
+    assert_eq!(runtime.start().message, "Add a trusted Forge Python installation to runtime.json.");
+    fs::write(runtime.config_path(), "{invalid").unwrap();
+    assert_eq!(runtime.start().message, "runtime.json has an invalid format.");
+    fs::write(runtime.config_path(), json!({"python": "relative-python"}).to_string()).unwrap();
+    assert!(runtime.start().message.contains("absolute, existing"));
+
+    assert!(Command::new(&python).args(["-m", "venv", "--without-pip"]).arg(&venv)
+        .status().unwrap().success());
+    let isolated = venv.join("bin/python");
+    let state = data.join("state");
+    let checkout_pkg = state.join("forge_pge/control_plane");
+    fs::create_dir_all(&checkout_pkg).unwrap();
+    fs::write(state.join("forge_pge/__init__.py"), "").unwrap();
+    fs::write(checkout_pkg.join("__init__.py"), "").unwrap();
+    fs::write(checkout_pkg.join("desktop.py"), "").unwrap();
+    // The same empty venv imports from the current directory in normal mode.
+    assert!(Command::new(&isolated).current_dir(&state)
+        .args(["-B", "-c", "import forge_pge.control_plane.desktop"])
+        .status().unwrap().success());
+    fs::write(runtime.config_path(), json!({"python": isolated}).to_string()).unwrap();
+    assert!(runtime.start().message.starts_with("Isolated Forge import failed."));
+    assert!(runtime.service().is_none());
+
+    // The package is now in this venv, but its dependency is missing.
+    let paths = Command::new(&isolated).args(["-I", "-B", "-c",
+        "import sysconfig; print(sysconfig.get_path('purelib'))"]).output().unwrap();
+    assert!(paths.status.success());
+    let site = std::path::PathBuf::from(String::from_utf8(paths.stdout).unwrap().trim());
+    assert!(fs::canonicalize(&site).unwrap().starts_with(fs::canonicalize(&venv).unwrap()));
+    let package = site.join("forge_pge/control_plane");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(site.join("forge_pge/__init__.py"), "").unwrap();
+    fs::write(package.join("__init__.py"), "").unwrap();
+    fs::write(package.join("desktop.py"), "import forge_fixture_nonexistent_dependency\n").unwrap();
+    let failed = runtime.start();
+    assert!(failed.message.starts_with("Isolated Forge import failed."));
+    assert!(!failed.message.contains("forge_fixture_nonexistent_dependency"));
+    assert!(runtime.service().is_none());
+
+    // A valid interpreter but invalid project config is a distinct startup failure.
+    fs::write(runtime.config_path(), json!({"python": python,
+        "projects": [{"id":"bad","name":"Bad","checkout":"relative"}]}).to_string()).unwrap();
+    let failed = runtime.start();
+    assert!(failed.message.starts_with("Python passed the isolated import check"), "{}", failed.message);
+    assert!(runtime.service().is_none());
+
+    // Repair the file while retaining the exact Runtime owner. Protected
+    // readiness, not the probe's success, permits calls.
+    fs::write(runtime.config_path(), json!({"python": python, "projects": []}).to_string()).unwrap();
+    assert_eq!(runtime.start().state, "ready");
+    assert!(runtime.service().is_some());
+    assert_eq!(runtime.stop().state, "stopped");
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}

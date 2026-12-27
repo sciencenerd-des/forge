@@ -4,7 +4,7 @@
   const goal = 'Correct the synthetic remaining allowance.'
   const expected = 'return requested - used'
   const invoke = (...args) => window.__TAURI_INTERNALS__.invoke(...args)
-  const deadline = Date.now() + 75000
+  const deadline = Date.now() + 120000
   async function wait(get) {
     while (Date.now() < deadline) {
       const value = get()
@@ -39,9 +39,35 @@
     await wait(() => text('p', 'Test status is not run'))
     if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
     await signal(sessionStorage.getItem('native-smoke-running') ?
-      'Native smoke confirmed reload' : 'Native smoke confirmed relaunch')
+      'Native smoke confirmed reload after first-run recovery' : 'Native smoke confirmed relaunch')
     return
   }
+  // The runner initially provides a bad interpreter path, then repairs only
+  // its disposable config. Assert the actual WebView guidance before Start.
+  location.hash = '#settings'
+  await wait(() => text('[aria-label="Desktop runtime"] p', 'absolute, existing'))
+  const checklist = await wait(() => document.querySelector('ol[aria-label="Runtime recovery steps"]'))
+  if (!['Configuration', 'Isolated Python import', 'Protected runtime', 'Local model readiness']
+      .every(label => text('ol[aria-label="Runtime recovery steps"] strong', label))) {
+    throw new Error('Missing first-run recovery steps')
+  }
+  if (!checklist.textContent.includes('Python recovery never requires a model key')) {
+    throw new Error('Recovery instructions improperly conflate Python and model authentication')
+  }
+  let recovered = false
+  let clickedStart = false
+  while (Date.now() < deadline) {
+    const status = await invoke('desktop_status')
+    if (status.state === 'ready') { recovered = true; break }
+    if (status.state === 'blocked') {
+      const start = [...document.querySelectorAll('button')].find(node =>
+        node.textContent.trim() === 'Start local runtime' && !node.disabled)
+      if (start) { clickedStart = true; start.click() }
+    }
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  if (!recovered || !clickedStart) throw new Error('Runtime did not recover through Start in the same window')
+  location.hash = '#goals?new'
   // Native configuration produces the registered project without web fixtures.
   await wait(() => document.querySelector('[aria-label=Project] option[value=fixture]'))
   await fill('#title', goal)

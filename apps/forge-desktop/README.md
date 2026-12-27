@@ -28,6 +28,27 @@ database under its app data directory. An existing Forge installation and its
 running processes remain independent. Editing registration requires restarting
 the desktop runtime. Checkout files stay in place.
 
+### Recover a blocked startup
+
+The desktop panel separates configuration, isolated Python import, protected
+runtime startup, and model readiness. If configuration is invalid, correct
+the displayed regular `runtime.json` file without deleting state. If the
+isolated import fails, install this exact Forge revision and its dependencies
+into that interpreter, and test:
+
+```sh
+"/absolute/path/to/configured/python" -I -B -c 'import forge_pge.control_plane.desktop'
+```
+
+The host runs a bounded version of this probe with its cleared environment and
+private state directory before it attempts authenticated startup. A passing
+import is not proof of matching revision, valid projects, healthy database, or
+protected readiness. Raw subprocess diagnostics are not shown. If startup
+still fails, verify registered project fields and private state, then click
+Start local runtime in the same window. Never delete saved state as a routine
+fix. Credentials are not needed for Python diagnostics; check Keychain and the
+exact local model only after readiness.
+
 ## Review with Strata
 
 In macOS Keychain Access, create a generic password named

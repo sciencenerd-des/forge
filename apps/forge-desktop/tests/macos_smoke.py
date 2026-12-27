@@ -34,13 +34,14 @@ def wait(predicate, description, timeout=40):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
-def config(app_id, checkout):
+def config(app_id):
     root = Path.home() / "Library" / "Application Support" / app_id
     assert not root.exists(), f"Native smoke only uses fresh state: {root}"
     root.mkdir(parents=True, mode=0o700)
     target = root / "runtime.json"
-    target.write_text(json.dumps({"python": sys.executable,
-        "projects": [{"id": "fixture", "name": "Synthetic native checkout", "checkout": str(checkout)}]}))
+    # Intentionally invalid: the disposable WebView must show the recovery
+    # checklist and use Start in the same window after the file is repaired.
+    target.write_text(json.dumps({"python": "relative-invalid-python"}))
     target.chmod(0o600)
     return root
 
@@ -231,21 +232,31 @@ def main():
     finally:
         shutdown(production, service)
 
-    root = config(SMOKE_ID, checkout)
+    root = config(SMOKE_ID)
     with fixture_keychain(args.directory), local_model() as model:
         app = launch(args.smoke)
         service = None
         try:
-            service = wait(lambda: ready(root), "native fixture runtime")
+            wait(lambda: (root / "owner.lock").exists(), "native workspace lock")
+            # The initial start does not retry automatically. Let the native
+            # driver observe the blocked stage; then replace only fixture config.
+            time.sleep(2)
+            assert not list(root.glob("ready-*.json")), "Invalid config unexpectedly started"
+            staged = root / "runtime.repaired"
+            staged.write_text(json.dumps({"python": sys.executable,
+                "projects": [{"id": "fixture", "name": "Synthetic native checkout", "checkout": str(checkout)}]}))
+            staged.chmod(0o600)
+            staged.replace(root / "runtime.json")
+            service = wait(lambda: ready(root), "native fixture runtime after same-window recovery", timeout=65)
             verify_protected(service)
-            wait(lambda: contains(root, "inbox_sessions", "Native smoke confirmed reload"),
-                 "Strata review and rendered receipt after native WebView reload", timeout=90)
+            wait(lambda: contains(root, "inbox_sessions", "Native smoke confirmed reload after first-run recovery"),
+                 "Strata review and rendered receipt after native WebView recovery and reload", timeout=120)
             records = rows(root, "inbox_tasks")
             assert len(records) == 1 and "review_ready" in str(records) and "not_run" in str(records)
             assert KEY not in str(records) and len(model["generate"]) == 2
             assert (checkout / "accounting.py").read_text() == SOURCE
             capture(args.directory / "forge-native-review.png")
-            print("Native WebView approved a Docker-free Strata goal and rendered the saved review-only patch.")
+            print("Native WebView recovered from invalid config in the same window, approved a Docker-free Strata goal and rendered the saved review-only patch.")
         finally:
             shutdown(app, service)
 

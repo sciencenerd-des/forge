@@ -35,10 +35,34 @@ export default function DesktopRuntime() {
       </div>
       <details open={status?.state === 'blocked' || undefined}>
         <summary>Runtime setup</summary>
-        <p>Set the absolute path of a trusted Forge Python installation and register checkouts in</p>
-        <code>{status?.config_path || 'runtime.json'}</code>
-        <p>For models, use Keychain Access to add a generic password with account <code>forge</code>.
-          Use <code>io.forgepge.desktop.strata</code> or <code>io.forgepge.desktop.unsloth</code> as its name.</p>
+        <ol aria-label="Runtime recovery steps">
+          <li>
+            <strong>Configuration</strong>
+            <p>Use a regular, owner-writable runtime.json with the absolute path of a trusted
+              Forge Python installation and registered absolute checkout paths.</p>
+            <code>{status?.config_path || 'runtime.json'}</code>
+          </li>
+          <li>
+            <strong>Isolated Python import</strong>
+            <p>If the import fails, install the same Forge revision and its dependencies into
+              that exact Python environment. A checkout-only import or user-site installation is not enough.</p>
+            <code>{'"<configured Python>" -I -B -c \'import forge_pge.control_plane.desktop\''}</code>
+            <p>The import check does not prove that the protected runtime is ready.</p>
+          </li>
+          <li>
+            <strong>Protected runtime</strong>
+            <p>If startup fails after the import succeeds, check runtime.json project entries and
+              the app’s private state directory. Do not delete saved state. After fixing the configuration,
+              select Start local runtime in this window.</p>
+          </li>
+          <li>
+            <strong>Local model readiness</strong>
+            <p>Only after the runtime is ready, check the exact loaded model and endpoint from
+              your approved task. Use Keychain Access for credentials, with account <code>forge</code> and
+              name <code>io.forgepge.desktop.strata</code> or <code>io.forgepge.desktop.unsloth</code>.
+              Python recovery never requires a model key.</p>
+          </li>
+        </ol>
       </details>
       <Alert>{error || feed.error}</Alert>
     </section>

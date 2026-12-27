@@ -12,6 +12,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const RUNTIME_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin";
+
 #[derive(Deserialize)]
 struct Config {
     python: PathBuf,
@@ -133,7 +135,7 @@ impl Runtime {
             if !matches!(running.child.try_wait(), Ok(None)) {
                 self.child.take();
                 self.fault = Some(
-                    "The owned Forge runtime exited. Check the configured Python installation.",
+                    "The protected Forge runtime stopped. Retry from Settings; check the registered config and private runtime state if it repeats.",
                 );
             }
         }
@@ -171,28 +173,22 @@ impl Runtime {
         if !config.python.is_absolute() || !config.python.is_file() {
             return Err("runtime.json must name an absolute, existing Forge Python executable.");
         }
-        let token = Zeroizing::new(random_hex(32));
-        let ready_file = self.dir.join(format!("ready-{}.json", random_hex(16)));
         let state = self.dir.join("state");
         private_directory(&state)?;
         let database_path = state.join("control.db");
         refuse_link(&database_path)?;
+        check_isolated_import(&config.python, &state)?;
+        let token = Zeroizing::new(random_hex(32));
+        let ready_file = self.dir.join(format!("ready-{}.json", random_hex(16)));
         let database_url = format!("sqlite:///{}", database_path.display());
-        let mut command = Command::new(config.python);
+        let mut command = isolated_command(&config.python, &state);
         command.args(["-I", "-B", "-m", "forge_pge.control_plane.desktop"])
-            .env_clear()
-            .env("FORGE_HOME", &state)
             .env("FORGE_CONTROL_DATABASE_URL", &database_url)
             .env("DATABASE_URL", &database_url)
             .env("FORGE_CONTROL_TOKEN", token.as_str())
             .env("FORGE_DESKTOP_CONFIG", &config_path)
             .env("FORGE_DESKTOP_READY", &ready_file)
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin")
-            .current_dir(&state)
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
+            .stdin(Stdio::piped());
         let child = command
             .spawn()
             .map_err(|_| "Could not start the configured Forge Python runtime.")?;
@@ -211,7 +207,7 @@ impl Runtime {
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
             if !matches!(owned.child.try_wait(), Ok(None)) {
-                return Err("The configured Python runtime exited during startup. Verify its Forge installation.");
+                return Err("Python passed the isolated import check, but the runtime exited during startup. Check runtime.json projects and private state.");
             }
             if let Ok(file) = File::open(&owned.ready_file) {
                 let ready: Ready = serde_json::from_reader(file.take(1024))
@@ -241,7 +237,47 @@ impl Runtime {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        Err("The owned Forge runtime timed out while starting.")
+        Err("Python passed the isolated import check, but protected runtime startup timed out. Retry once and check private runtime state.")
+    }
+}
+
+// Both commands use the same interpreter, cleared environment and state
+// directory. The probe receives no bearer, model key or ready-file path.
+fn isolated_command(python: &Path, state: &Path) -> Command {
+    let mut command = Command::new(python);
+    command
+        .env_clear()
+        .env("FORGE_HOME", state)
+        .env("PATH", RUNTIME_PATH)
+        .current_dir(state)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
+    command
+}
+
+fn check_isolated_import(python: &Path, state: &Path) -> Result<(), &'static str> {
+    let mut child = isolated_command(python, state)
+        .args(["-I", "-B", "-c", "import forge_pge.control_plane.desktop"])
+        .spawn()
+        .map_err(|_| "Cannot execute the configured Python. Check the absolute executable path and permissions.")?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("Isolated Forge import failed. Install this Forge revision and its dependencies into the configured Python environment."),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(40)),
+            _ => {
+                // Reap only this owned probe. Never expose its stderr or run a
+                // user-supplied command, and never leave a stuck probe behind.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Isolated Forge import did not finish. Check the configured environment and retry.");
+            }
+        }
     }
 }
 
