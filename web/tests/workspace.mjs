@@ -324,6 +324,10 @@ try {
       await snap(path.startsWith('goals/') ? 'receipt' : path.replace('/', '-'), width)
     }
   }
+  run.updated_at = 'legacy invalid timestamp'
+  await open('runs', 'Date unavailable')
+  await show('Evaluator replay unavailable')
+  run.updated_at = stamp
   // Observe browser animation events, including quick entry effects on fast machines.
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.evaluate(() => {

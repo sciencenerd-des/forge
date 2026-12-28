@@ -113,6 +113,21 @@ def _validate_archive(content: bytes) -> None:
         raise ScopeUnavailable("Pinned archive is unreadable") from None
 
 
+def _close_process(process: subprocess.Popen) -> None:
+    try:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        # The caller has already rejected the result. Keep its original
+        # failure and let it make the separate, identity-checked Docker cleanup.
+        pass
+    finally:
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                stream.close()
+
+
 def archive_commit(checkout: str, commit: str, *, target: str | None = None,
                    max_bytes: int = MAX_ARCHIVE) -> bytes:
     if target is not None and (not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", target)
@@ -152,11 +167,7 @@ def archive_commit(checkout: str, commit: str, *, target: str | None = None,
         raise ScopeUnavailable("Pinned commit archive unavailable") from None
     finally:
         if process is not None:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-            if process.stdout is not None:
-                process.stdout.close()
+            _close_process(process)
     content = bytes(chunks)
     _validate_archive(content)
     return content
@@ -293,14 +304,7 @@ def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 1
                     raise
         return process.wait(timeout=max(0.1, end - time.monotonic())), bytes(result)
     finally:
-        if process.poll() is None:
-            process.kill()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
-        process.stdin.close()
-        process.stdout.close()
+        _close_process(process)
 
 
 def run_pinned(checkout: str, scope: dict, task_id: str, claim_deadline: str | None = None) -> dict:

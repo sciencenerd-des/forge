@@ -572,6 +572,7 @@ def snake_task(repo, *, approve=True, model=MODEL, reasoning=None, collection_er
 
 @pytest.fixture
 def offline_coding(setup_inbox, monkeypatch, model_wire):
+    monkeypatch.setattr(inbox.coding.sandbox, "docker_base", lambda: ["fixture-docker"])
     monkeypatch.setattr(inbox.coding, "_check_daemon", lambda *_a, **_kw: None)
     monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda *_a, **_kw: "sha256:" + "c" * 64)
     monkeypatch.setattr(inbox.coding.review, "run_review_tests", lambda *_: pytest.fail("unexpected Docker"))

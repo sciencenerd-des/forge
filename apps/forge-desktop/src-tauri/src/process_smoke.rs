@@ -34,7 +34,7 @@ fn rust_owns_real_python_and_persists_an_approved_git_receipt() {
             .as_nanos()
     ));
     let checkout = root.join("repository");
-    let data = root.join("application");
+    let data = root.join("application ?révision#% & @");
     fs::create_dir_all(&checkout).unwrap();
     fs::create_dir_all(&data).unwrap();
     fs::write(

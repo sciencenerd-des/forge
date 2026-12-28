@@ -149,7 +149,7 @@ impl Runtime {
     pub fn start(&mut self) -> Status {
         self.check_child();
         if self.child.is_none() {
-            self.fault = self.start_child().err();
+            self.fault = self.start_child(Duration::from_secs(25)).err();
         }
         self.status()
     }
@@ -160,7 +160,7 @@ impl Runtime {
         self.status()
     }
 
-    fn start_child(&mut self) -> Result<(), &'static str> {
+    fn start_child(&mut self, startup_timeout: Duration) -> Result<(), &'static str> {
         self.acquire_workspace()?;
         let config_path = self.config_path();
         let config_file = open_config_file(&config_path)?;
@@ -179,8 +179,8 @@ impl Runtime {
         let token = Zeroizing::new(random_hex(32));
         let ready_file = self.dir.join(format!("ready-{}.json", random_hex(16)));
         let mut command = isolated_command(&config.python, &state);
-        command.args(["-I", "-B", "-m", "forge_pge.control_plane.desktop"])
-            .env("FORGE_DESKTOP_DATABASE_PATH", &database_path)
+        command
+            .args(["-I", "-B", "-m", "forge_pge.control_plane.desktop"])
             .env("FORGE_CONTROL_TOKEN", token.as_str())
             .env("FORGE_DESKTOP_CONFIG", &config_path)
             .env("FORGE_DESKTOP_READY", &ready_file)
@@ -200,7 +200,7 @@ impl Runtime {
             .timeout(Duration::from_secs(370))
             .build()
             .map_err(|_| "Could not create the local transport.")?;
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + startup_timeout;
         while Instant::now() < deadline {
             if !matches!(owned.child.try_wait(), Ok(None)) {
                 // Diagnose import/shadowing failures only on early exit to avoid
@@ -236,7 +236,7 @@ impl Runtime {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        Err("Python passed the isolated import check, but protected runtime startup timed out. Retry once and check private runtime state.")
+        Err("The protected runtime did not become ready in time. Retry from Settings and check the configured Forge environment if it repeats.")
     }
 }
 
@@ -356,6 +356,33 @@ fn random_hex(length: usize) -> String {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn startup_timeout_does_not_claim_an_import_probe_passed() {
+        let root = std::env::temp_dir().join(format!("forge-timeout-{}", random_hex(12)));
+        fs::create_dir(&root).unwrap();
+        let interpreter = root.join("stalling-fixture");
+        fs::write(
+            &interpreter,
+            "#!/bin/sh\nif [ \"$3\" = -c ]; then touch unexpected-probe; exit 0; fi\nread -r unused\n",
+        )
+        .unwrap();
+        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut runtime = Runtime::new(root.clone());
+        fs::write(
+            runtime.config_path(),
+            serde_json::json!({"python": interpreter}).to_string(),
+        )
+        .unwrap();
+
+        let failure = runtime.start_child(Duration::from_millis(200)).unwrap_err();
+        assert!(failure.starts_with("The protected runtime did not become ready in time."));
+        assert!(!failure.contains("import check"));
+        assert!(!root.join("state/unexpected-probe").exists());
+        assert!(runtime.service().is_none());
+        drop(runtime);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn workspace_refuses_links_before_altering_permissions() {

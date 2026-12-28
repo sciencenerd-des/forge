@@ -2,6 +2,7 @@ import hashlib
 import io
 import subprocess
 import tarfile
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -54,6 +55,22 @@ def test_pinned_archive_and_fixed_runner_after_head_changes(repo, monkeypatch):
     assert "--label=org.forge.inbox.scope=" + sandbox._scope_label(scope) in args
     assert not any(arg in {"-v", "--volume", "--mount", "--privileged"} for arg in args)
     assert sandbox.RUNNER in args and git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("kill_error", [None, ProcessLookupError()])
+def test_child_cleanup_closes_pipes_even_when_reaping_cannot_finish(kill_error):
+    child = Mock()
+    child.poll.return_value = None
+    child.kill.side_effect = kill_error
+    child.wait.side_effect = subprocess.TimeoutExpired("fixture", 5)
+
+    sandbox._close_process(child)
+
+    child.kill.assert_called_once_with()
+    if kill_error is None:
+        child.wait.assert_called_once_with(timeout=5)
+    child.stdin.close.assert_called_once_with()
+    child.stdout.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize("code,marker,expected", [

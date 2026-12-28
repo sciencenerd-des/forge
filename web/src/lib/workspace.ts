@@ -17,7 +17,10 @@ export function newRequestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 const dateFormatter = new Intl.DateTimeFormat([], { dateStyle: 'medium', timeStyle: 'short' })
-export const date = (stamp: string) => dateFormatter.format(new Date(stamp))
+export const date = (stamp: string) => {
+  const value = new Date(stamp)
+  return Number.isNaN(value.getTime()) ? 'Date unavailable' : dateFormatter.format(value)
+}
 export const taskName = (task: InboxTask) =>
   task.action === gitAction
     ? 'Git check'

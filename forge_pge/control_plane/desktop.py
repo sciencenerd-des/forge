@@ -139,12 +139,10 @@ def main():
     os.umask(0o077)
     if not re.fullmatch(r"[a-f0-9]{64}", os.environ.get("FORGE_CONTROL_TOKEN", "")):
         raise SystemExit("Desktop runtime requires a fresh host credential.")
-    db_path = os.environ.get("FORGE_DESKTOP_DATABASE_PATH")
-    if db_path:
-        from sqlalchemy.engine import URL
-        encoded = URL.create("sqlite", database=db_path).render_as_string(hide_password=False)
-        os.environ["FORGE_CONTROL_DATABASE_URL"] = encoded
-        os.environ["DATABASE_URL"] = encoded
+    # The trusted host launches this process in its private state directory.
+    # A fixed relative URL keeps filesystem characters out of URL parsing.
+    os.environ["FORGE_CONTROL_DATABASE_URL"] = "sqlite:///./control.db"
+    os.environ["DATABASE_URL"] = "sqlite:///./control.db"
     raw = _read_config_bytes(os.environ["FORGE_DESKTOP_CONFIG"])
     config = DesktopConfig.model_validate_json(raw)
     ready = Path(os.environ["FORGE_DESKTOP_READY"])
