@@ -29,7 +29,8 @@ def build_identity() -> dict:
 
 def matches_pair(profile: dict, revision: str, protocol: int) -> bool:
     return (
-        bool(re.fullmatch(r"[0-9a-f]{40}", revision))
+        isinstance(revision, str)
+        and bool(re.fullmatch(r"[0-9a-f]{40}", revision))
         and type(protocol) is int
         and profile.get("kind") == "desktop-only"
         and profile.get("orjson_available") is False

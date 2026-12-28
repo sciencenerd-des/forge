@@ -6,26 +6,29 @@ import os
 from typing import Any
 
 
+def _exact_int(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
 def response_total_tokens(response: Any) -> int | None:
     """Extract provider-reported total tokens without estimating missing usage."""
     usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
     if usage is not None:
-        value = usage.get("total_tokens") if isinstance(usage, dict) else getattr(usage, "total_tokens", None)
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        is_mapping = isinstance(usage, dict)
+        value = usage.get("total_tokens") if is_mapping else getattr(usage, "total_tokens", None)
+        if _exact_int(value):
             return value
-    # Fallback: sum prompt_tokens + completion_tokens from usage (dict/attr)
-    if usage is not None:
-        pt = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
-        ct = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
-        if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
-               for value in (pt, ct)):
+        pt = usage.get("prompt_tokens") if is_mapping else getattr(usage, "prompt_tokens", None)
+        ct = usage.get("completion_tokens") if is_mapping else getattr(usage, "completion_tokens", None)
+        if _exact_int(pt) and _exact_int(ct):
             return pt + ct
+        if (pt is not None and not _exact_int(pt)) or (ct is not None and not _exact_int(ct)):
+            return None
     # Ollama native fields (dict-only)
     if isinstance(response, dict):
         prompt = response.get("prompt_eval_count")
         completion = response.get("eval_count")
-        if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
-               for value in (prompt, completion)):
+        if _exact_int(prompt) and _exact_int(completion):
             return prompt + completion
     return None
 

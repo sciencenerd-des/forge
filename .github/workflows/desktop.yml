@@ -39,7 +39,7 @@ jobs:
           python -m venv .desktop-runtime
           .desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl pytest
           .desktop-runtime/bin/python -m pip check
-          .desktop-runtime/bin/python -I -c 'from forge_pge.control_plane.desktop import runtime_profile; p = runtime_profile(); assert p["kind"] == "desktop-only" and not p["orjson_available"]'
+          .desktop-runtime/bin/python -I -B -c 'from forge_pge.control_plane.desktop import runtime_profile; p = runtime_profile(); assert p["kind"] == "desktop-only" and not p["orjson_available"]'
           FORGE_EXPECT_DESKTOP_ONLY=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// .desktop-runtime/bin/python -m pytest -q tests/test_desktop_sidecar.py tests/test_desktop_runtime_profile.py tests/test_strata_review.py
       - name: Exercise the Rust supervisor against the real isolated sidecar
         run: |
@@ -74,9 +74,6 @@ jobs:
           python -m pip install build
           echo "FORGE_DESKTOP_BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           python scripts/build_desktop_runtime.py --outdir desktop-dist
-          python -m venv .desktop-runtime
-          .desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl
-          .desktop-runtime/bin/python -m pip check
           npm --prefix web ci
       - name: Build the production UI and ARM64 app
         run: |

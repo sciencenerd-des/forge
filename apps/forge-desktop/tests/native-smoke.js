@@ -31,7 +31,7 @@
   }
   async function checkProfile() {
     const result = await invoke('desktop_request', { request: { op: 'config' } })
-    const profile = result.body.runtime_profile
+    const profile = result.body?.runtime_profile
     if (result.status !== 200 || profile?.kind !== 'desktop-only' || profile.orjson_available !== false) {
       throw new Error('Native smoke did not use the isolated desktop-only runtime')
     }

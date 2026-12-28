@@ -51,6 +51,8 @@ def build(root: Path, output: Path) -> None:
         raise ValueError("Desktop wheel requires a Git SHA-1 revision.")
     protocol = runpy.run_path(str(root / "forge_pge/control_plane/desktop_contract.py"))["PROTOCOL"]
     output.mkdir(parents=True, exist_ok=True)
+    for stale in output.glob("forge_pge_desktop_runtime-*.whl"):
+        stale.unlink()
     tracked = subprocess.check_output(
         ["git", "-C", str(root), "ls-files", "-z", "--", "forge_pge", "LICENSE"]
     ).decode().split("\0")

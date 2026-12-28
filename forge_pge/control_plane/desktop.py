@@ -31,7 +31,13 @@ def runtime_profile() -> dict:
 
     lean = installed("forge-pge-desktop-runtime")
     full = installed("forge-pge")
-    available = "orjson" in sys.modules or importlib.util.find_spec("orjson") is not None
+    if sys.modules.get("orjson") is not None:
+        available = True
+    else:
+        try:
+            available = importlib.util.find_spec("orjson") is not None
+        except ValueError:
+            available = False
     if lean and (full or available):
         raise RuntimeError("Desktop-only runtime requires a clean environment without the full Forge package or orjson.")
     return {
@@ -177,6 +183,9 @@ def main():
         require_pair(expected, PROTOCOL)
     # The trusted host launches this process in its private state directory.
     # A fixed relative URL keeps filesystem characters out of URL parsing.
+    home = os.environ.get("FORGE_HOME", "")
+    if not home or Path.cwd().resolve() != Path(home).resolve():
+        raise SystemExit("Desktop runtime must start with cwd set to FORGE_HOME.")
     os.environ["FORGE_CONTROL_DATABASE_URL"] = "sqlite:///./control.db"
     os.environ["DATABASE_URL"] = "sqlite:///./control.db"
     raw = _read_config_bytes(os.environ["FORGE_DESKTOP_CONFIG"])

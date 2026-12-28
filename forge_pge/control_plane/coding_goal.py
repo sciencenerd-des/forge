@@ -1,6 +1,7 @@
 """Bounded Python coding goals. The host owns tools, budgets and receipts."""
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import re
@@ -114,7 +115,7 @@ class BudgetProvider(local.LocalProvider):
             self.checkpoint()
             try:
                 yield
-            except Exception:
+            except (OSError, http.client.HTTPException, local.LocalProviderTimeout):
                 if expired.is_set():
                     raise local.LocalProviderTimeout("Local provider request timed out") from None
                 raise

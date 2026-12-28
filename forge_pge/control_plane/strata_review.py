@@ -104,7 +104,8 @@ class StrataProvider(coding.BudgetProvider):
         if (not isinstance(usage, dict) or type(usage.get("prompt_tokens")) is not int
                 or usage["prompt_tokens"] != count or type(usage.get("completion_tokens")) is not int
                 or not 1 <= usage["completion_tokens"] <= body["max_tokens"]
-                or "strata_mcp" in reply or self.resident() != identity):
+                or "strata_mcp" in reply
+                or replace(self, timeout=min(self.timeout, 10)).resident() != identity):
             raise local.LocalProviderError("Strata completion usage or model instance differs from the counted request.")
         # Both component counts have already satisfied the bounded wire
         # contract. Do not invent a total when a provider supplies a malformed
@@ -267,8 +268,6 @@ def execute(scope, digest, key, checkpoint, prepared: ReviewPreparation):
                                              "input_tokens": [prepared.input_tokens], "token_usage": usage}}
     except SyntaxError:
         return sandbox.blocked(scope, "The proposed edit did not compile. No code was run.")
-    except coding.PreflightError:
-        return sandbox.blocked(scope, "The approved Strata review budget or deadline no longer permits this run.")
     except local.LocalProviderTimeout:
         return sandbox.blocked(scope, "Strata generation timed out within the approved request deadline. No patch was produced.")
     except local.LocalProviderError:
