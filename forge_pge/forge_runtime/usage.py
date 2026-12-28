@@ -13,6 +13,14 @@ def response_total_tokens(response: Any) -> int | None:
         value = usage.get("total_tokens") if isinstance(usage, dict) else getattr(usage, "total_tokens", None)
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             return value
+    # Fallback: sum prompt_tokens + completion_tokens from usage (dict/attr)
+    if usage is not None:
+        pt = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+        ct = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+        if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+               for value in (pt, ct)):
+            return pt + ct
+    # Ollama native fields (dict-only)
     if isinstance(response, dict):
         prompt = response.get("prompt_eval_count")
         completion = response.get("eval_count")
