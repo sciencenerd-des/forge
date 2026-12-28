@@ -125,7 +125,10 @@ def _close_process(process: subprocess.Popen) -> None:
     finally:
         for stream in (process.stdin, process.stdout):
             if stream is not None:
-                stream.close()
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def archive_commit(checkout: str, commit: str, *, target: str | None = None,

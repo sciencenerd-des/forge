@@ -38,3 +38,17 @@ def test_invalid_usage_components_cannot_be_used(invalid):
     assert response_total_tokens({
         "usage": {"prompt_tokens": 18}, "prompt_eval_count": 6, "eval_count": 4
     }) == 10
+
+
+@pytest.mark.parametrize("invalid", [True, -1, "7"])
+def test_malformed_usage_component_does_not_fall_back_to_native_fields(invalid):
+    assert response_total_tokens({
+        "usage": {"prompt_tokens": 18, "completion_tokens": invalid},
+        "prompt_eval_count": 6,
+        "eval_count": 4,
+    }) is None
+    assert response_total_tokens({
+        "usage": {"prompt_tokens": invalid, "completion_tokens": 7},
+        "prompt_eval_count": 6,
+        "eval_count": 4,
+    }) is None

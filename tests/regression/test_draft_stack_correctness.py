@@ -218,3 +218,66 @@ def test_bind_local_provider_does_not_hold_lock_across_verify_model():
         t.join(timeout=2)
     assert not errors
     assert local_provider.active_local_provider() is None
+
+
+def test_close_process_closes_stdout_even_when_stdin_close_fails():
+    from forge_pge.control_plane import pinned_sandbox
+
+    closed: list[str] = []
+
+    class Stream:
+        def __init__(self, name, fail=False):
+            self.name = name
+            self.fail = fail
+
+        def close(self):
+            closed.append(self.name)
+            if self.fail:
+                raise OSError("broken pipe")
+
+    class Proc:
+        stdin = Stream("stdin", fail=True)
+        stdout = Stream("stdout")
+
+        def poll(self):
+            return 0
+
+    pinned_sandbox._close_process(Proc())
+    assert closed == ["stdin", "stdout"]
+
+
+def test_budget_provider_guard_preserves_http_error_after_deadline():
+    import time as _time
+
+    from forge_pge.control_plane import coding_goal
+
+    class Socket:
+        def shutdown(self, _how):
+            pass
+
+    class Connection:
+        sock = Socket()
+
+        def connect(self):
+            pass
+
+    provider = coding_goal.BudgetProvider("m", "k", 1, None, lambda: None)
+    with pytest.raises(local_provider.LocalProviderHTTPError) as exc:
+        with provider._guard(Connection()):
+            _time.sleep(1.2)
+            raise local_provider.LocalProviderHTTPError(503)
+    assert exc.value.status == 503
+
+
+def test_desktop_main_refuses_cwd_mismatch(tmp_path, monkeypatch):
+    from forge_pge.control_plane import desktop
+
+    home = tmp_path / "home"
+    other = tmp_path / "other"
+    home.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("FORGE_CONTROL_TOKEN", "ab" * 32)
+    monkeypatch.setenv("FORGE_HOME", str(home))
+    monkeypatch.chdir(other)
+    with pytest.raises(SystemExit, match="FORGE_HOME"):
+        desktop.main()
