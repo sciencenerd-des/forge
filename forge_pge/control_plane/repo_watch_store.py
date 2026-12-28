@@ -15,7 +15,7 @@ class WatchReceipt(Base):
     __tablename__ = "repo_watch_receipts"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     project_id: Mapped[str] = mapped_column(String(64), index=True)
-    created_at: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[str] = mapped_column(String(40), index=True)
     result: Mapped[dict] = mapped_column(JSON)
 
     def public(self) -> dict:
@@ -35,7 +35,7 @@ def record_check(
     project_id: str, occurrence: UUID, repo_path: str | None, *,
     scheduled_for: datetime | None = None, observed_at: datetime | None = None,
 ) -> dict:
-    """Deduplicate one occurrence and commit its receipt atomically."""
+    """Deduplicate one occurrence without holding a DB write lock across git I/O."""
     key = str(occurrence)
     with SessionLocal() as db:
         existing = db.get(WatchReceipt, key)
@@ -43,13 +43,22 @@ def record_check(
             if existing.project_id != project_id:
                 raise ValueError("Occurrence ID already belongs to a different project")
             return existing.public()
+    result = check_checkout(repo_path)
+    if scheduled_for is not None:
+        now = observed_at or datetime.now(UTC)
+        result = {
+            **result, "scheduled_for": scheduled_for.isoformat(),
+            "deferred": now - scheduled_for > timedelta(seconds=60),
+        }
+    with SessionLocal() as db:
         row = WatchReceipt(
             id=key, project_id=project_id, created_at=datetime.now(UTC).isoformat(),
-            result={},
+            result=result,
         )
         db.add(row)
         try:
-            db.flush()
+            db.commit()
+            return row.public()
         except IntegrityError:
             db.rollback()
             existing = db.get(WatchReceipt, key)
@@ -58,12 +67,3 @@ def record_check(
             if existing.project_id != project_id:
                 raise ValueError("Occurrence ID already belongs to a different project") from None
             return existing.public()
-        row.result = check_checkout(repo_path)
-        if scheduled_for is not None:
-            now = observed_at or datetime.now(UTC)
-            row.result = {
-                **row.result, "scheduled_for": scheduled_for.isoformat(),
-                "deferred": now - scheduled_for > timedelta(seconds=60),
-            }
-        db.commit()
-        return row.public()

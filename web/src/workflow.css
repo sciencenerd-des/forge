@@ -269,7 +269,6 @@
   .primary > svg {
     transition:
       transform 175ms ease,
-      box-shadow 175ms ease,
       background-color 175ms ease,
       color 175ms ease,
       border-color 175ms ease;

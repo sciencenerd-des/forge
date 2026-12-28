@@ -556,8 +556,8 @@ def snake_task(repo, *, approve=True, model=MODEL, reasoning=None):
 
 @pytest.fixture
 def offline_coding(setup_inbox, monkeypatch, model_wire):
-    monkeypatch.setattr(inbox.coding, "_check_daemon", lambda: None)
-    monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
+    monkeypatch.setattr(inbox.coding, "_check_daemon", lambda *_a, **_kw: None)
+    monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda *_a, **_kw: "sha256:" + "c" * 64)
     monkeypatch.setattr(inbox.coding.review, "run_review_tests", lambda *_: pytest.fail("unexpected Docker"))
     return setup_inbox[2]
 
@@ -605,9 +605,9 @@ def test_preflight_failures_leave_approval_unused(offline_coding, model_wire, mo
         monkeypatch.setattr(inbox.coding, "_check_daemon", CHECK_DAEMON)
         monkeypatch.setattr(inbox.coding.sandbox, "docker_base", lambda: None)
     if mode == "changed-image":
-        monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "d" * 64)
+        monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda *_a, **_kw: "sha256:" + "d" * 64)
     if mode == "missing-image":
-        def unavailable():
+        def unavailable(*_a, **_kw):
             raise inbox.coding.sandbox.ScopeUnavailable("Fixture removed image")
         monkeypatch.setattr(inbox.coding.sandbox, "local_image", unavailable)
     if mode == "timeout":
@@ -782,8 +782,8 @@ def test_coding_browser(setup_inbox, monkeypatch, model_wire):
         control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
     docker = os.getenv("FORGE_REAL_DOCKER_TESTS") == "1"
     if not docker:
-        monkeypatch.setattr(inbox.coding, "_check_daemon", lambda: None)
-        monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda: "sha256:" + "c" * 64)
+        monkeypatch.setattr(inbox.coding, "_check_daemon", lambda *_a, **_kw: None)
+        monkeypatch.setattr(inbox.coding.sandbox, "local_image", lambda *_a, **_kw: "sha256:" + "c" * 64)
         monkeypatch.setattr(inbox.coding.sandbox, "docker_base", lambda: None)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
