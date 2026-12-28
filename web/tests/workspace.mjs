@@ -23,6 +23,7 @@ const project = {
   task_total: 7,
   task_completed: 4,
 }
+let runtimeProfile = { kind: 'desktop-only', version: '0.1.0', orjson_available: false }
 const profiles = {
   default: {
     base_url: 'http://localhost:11434/v1',
@@ -171,6 +172,7 @@ async function intercept(route) {
       database: 'fixture.db',
       default_project: 'orbit',
       roles: { executor: 'fixture-model' },
+      runtime_profile: runtimeProfile,
       provider: { kind: 'local', base_url: 'http://localhost:11434/v1', model: 'fixture-model' },
     })
   if (path === '/approvals?status=pending') return send(runtimeRequests)
@@ -324,6 +326,17 @@ try {
       await snap(path.startsWith('goals/') ? 'receipt' : path.replace('/', '-'), width)
     }
   }
+  await open('settings/config', 'Desktop runtime profile')
+  await show('Desktop only')
+  await show('Not importable')
+  runtimeProfile = { kind: 'full-or-source', version: '0.1.0', orjson_available: true }
+  await page.reload()
+  await show('Importable (not isolated)')
+  await show('This environment does not exclude orjson. Use the isolated desktop-only runtime for local reviews.')
+  runtimeProfile = undefined
+  await page.reload()
+  await show('Storage')
+  assert.equal(await page.getByText('Desktop runtime profile', { exact: true }).count(), 0)
   run.updated_at = 'legacy invalid timestamp'
   await open('runs', 'Date unavailable')
   await show('Evaluator replay unavailable')

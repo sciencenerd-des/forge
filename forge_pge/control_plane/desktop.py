@@ -1,12 +1,14 @@
 """Fixed local sidecar entry point for the Rust desktop host."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import socket
 import sys
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from threading import Thread
 
@@ -15,6 +17,26 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.routing import compile_path
+
+
+def runtime_profile() -> dict:
+    """Identify the installed desktop profile without importing orjson."""
+    def installed(name):
+        try:
+            return version(name)
+        except PackageNotFoundError:
+            return None
+
+    lean = installed("forge-pge-desktop-runtime")
+    full = installed("forge-pge")
+    available = "orjson" in sys.modules or importlib.util.find_spec("orjson") is not None
+    if lean and (full or available):
+        raise RuntimeError("Desktop-only runtime requires a clean environment without the full Forge package or orjson.")
+    return {
+        "kind": "desktop-only" if lean else "full-or-source",
+        "version": lean or full,
+        "orjson_available": available,
+    }
 
 
 class Project(BaseModel):
@@ -66,6 +88,7 @@ def configured_projects(config: DesktopConfig) -> dict[str, dict]:
 
 
 def application(config, listener, ready_path):
+    profile = runtime_profile()
     from . import api, inbox, repo_watch_schedule
 
     projects = configured_projects(config)
@@ -89,6 +112,7 @@ def application(config, listener, ready_path):
         "default_project": "",
         "provider": {"kind": "Per approved task", "base_url": "", "model": ""},
         "roles": {},
+        "runtime_profile": profile,
     }
     app = api.app
     patterns = [(compile_path(path)[0], methods) for path, methods in ROUTES.items()]

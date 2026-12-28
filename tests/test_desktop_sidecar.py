@@ -39,6 +39,12 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
             assert client.get("/health").status_code == 200
             assert client.get("/inbox/sessions").status_code == 401
             assert client.get("/inbox/sessions", headers=headers).json() == []
+            profile = client.get("/runtime/config", headers=headers).json()["runtime_profile"]
+            assert profile["kind"] in {"desktop-only", "full-or-source"}
+            if os.environ.get("FORGE_EXPECT_DESKTOP_ONLY") == "1":
+                assert profile["kind"] == "desktop-only"
+                assert profile["orjson_available"] is False
+                assert profile["version"]
             created = client.post("/inbox/sessions", headers=headers, json={
                 "id": "80936c0e-0b28-4600-9000-000000000081",
                 "title": "Synthetic sidecar goal", "project_id": "fixture",

@@ -412,6 +412,17 @@ export function Config({
         </section>
       )}
       <Alert>{config.error && 'Configuration unavailable. Displayed values may be stale.'}</Alert>
+      {c?.runtime_profile && (
+        <section className="panel stack" aria-label="Desktop runtime dependency profile">
+          <h2>Desktop runtime profile</h2>
+          <Facts rows={{
+            Profile: c.runtime_profile.kind === 'desktop-only' ? 'Desktop only' : 'Full Forge or source checkout',
+            Version: c.runtime_profile.version ?? 'Unpackaged source',
+            orjson: c.runtime_profile.orjson_available ? 'Importable (not isolated)' : 'Not importable',
+          }} />
+          <Alert>{c.runtime_profile.orjson_available && 'This environment does not exclude orjson. Use the isolated desktop-only runtime for local reviews.'}</Alert>
+        </section>
+      )}
       {c && (
         <div className="grid">
           <section className="panel stack">

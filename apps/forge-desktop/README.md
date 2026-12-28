@@ -103,3 +103,34 @@ signature or notarization. [macOS application bundling](https://v2.tauri.app/dis
 
 Live inference, downloaded package Gatekeeper behavior, seven-day reliability,
 and Windows, Linux and mobile packages require separate validation.
+
+## Isolated desktop-only runtime (recommended for local review)
+
+The full Forge package remains the existing engine/CLI distribution. It depends
+on the graph and tracing stack, including orjson, which currently has unresolved
+upstream advisories. The desktop's bounded local review routes do not need those
+dependencies. Build and install the separate desktop-only wheel from a trusted
+checkout into a **new** virtual environment:
+
+```sh
+python3 -m venv .desktop-build
+.desktop-build/bin/python -m pip install build
+.desktop-build/bin/python scripts/build_desktop_runtime.py --outdir desktop-dist
+python3 -m venv .desktop-runtime
+.desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl
+.desktop-runtime/bin/python -m pip check
+.desktop-runtime/bin/python -I -B -c 'from forge_pge.control_plane.desktop import runtime_profile; print(runtime_profile())'
+```
+
+Use the absolute `.desktop-runtime/bin/python` path in the desktop configuration.
+Do not install the full Forge package in that environment. The sidecar refuses
+to start if the desktop-only distribution shares an environment with the full
+package or importable orjson. The Runtime config panel reports the profile,
+version and whether orjson is importable. The existing saved SQLite state is
+unchanged; no package is uploaded or installed by the desktop host.
+
+This profile excludes the legacy graph engine dependencies, not all security
+risks. It is not the full Forge CLI or a fix for orjson in the full package.
+Use a separate environment for the original CLI and graph workflows. The
+native app still needs its usual trusted checkout registration, exact model
+approval and optional Docker prerequisites.

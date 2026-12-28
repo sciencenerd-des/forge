@@ -7,6 +7,8 @@ on:
       - 'forge_pge/**'
       - 'web/**'
       - 'tests/test_desktop_sidecar.py'
+      - 'tests/test_desktop_runtime_profile.py'
+      - 'scripts/build_desktop_runtime.py'
       - '.github/workflows/desktop.yml'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -28,10 +30,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
-      - name: Exercise the Rust supervisor against a real local sidecar
+      - name: Build and validate the isolated desktop runtime
         run: |
-          python -m pip install -e .
-          FORGE_DESKTOP_TEST_PYTHON="$(command -v python)" cargo test --locked --no-default-features --lib \
+          python -m pip install build
+          python scripts/build_desktop_runtime.py --outdir desktop-dist
+          python -m venv .desktop-runtime
+          .desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl pytest
+          .desktop-runtime/bin/python -m pip check
+          .desktop-runtime/bin/python -I -c 'from forge_pge.control_plane.desktop import runtime_profile; p = runtime_profile(); assert p["kind"] == "desktop-only" and not p["orjson_available"]'
+          FORGE_EXPECT_DESKTOP_ONLY=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// .desktop-runtime/bin/python -m pytest -q tests/test_desktop_sidecar.py tests/test_desktop_runtime_profile.py tests/test_strata_review.py
+      - name: Exercise the Rust supervisor against the real isolated sidecar
+        run: |
+          FORGE_DESKTOP_TEST_PYTHON="$PWD/.desktop-runtime/bin/python" cargo test --locked --no-default-features --lib \
             --manifest-path apps/forge-desktop/src-tauri/Cargo.toml
   desktop:
     runs-on: macos-15
@@ -59,7 +69,11 @@ jobs:
       - name: Install local build and test dependencies
         run: |
           test "$(uname -m)" = arm64
-          python -m pip install -e '.[dev]'
+          python -m pip install build
+          python scripts/build_desktop_runtime.py --outdir desktop-dist
+          python -m venv .desktop-runtime
+          .desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl
+          .desktop-runtime/bin/python -m pip check
           npm --prefix web ci
       - name: Build the production UI and ARM64 app
         run: |
@@ -88,7 +102,7 @@ jobs:
           codesign --force --deep --sign - 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge Native Smoke.app'
       - name: Launch actual packages, approve a Strata goal and verify reload and shutdown
         run: |
-          python apps/forge-desktop/tests/macos_smoke.py desktop-smoke/Forge.app \
+          .desktop-runtime/bin/python apps/forge-desktop/tests/macos_smoke.py desktop-smoke/Forge.app \
             'apps/forge-desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge Native Smoke.app' \
             "$RUNNER_TEMP/forge-native-evidence"
           find "$RUNNER_TEMP/forge-native-evidence" -maxdepth 1 -name '*.png' -exec cp {} desktop-evidence/ \;

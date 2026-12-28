@@ -49,3 +49,8 @@ AI_DOCS/
 .playwright-mcp/
 evals/results/*.json
 !evals/results/sample-v2.json
+
+# Desktop-only local build and runtime environments
+.desktop-build/
+.desktop-runtime/
+desktop-dist/

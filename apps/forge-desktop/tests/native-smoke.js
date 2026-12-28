@@ -29,6 +29,13 @@
     } })
     if (result.status !== 201) throw new Error('Cannot save native smoke checkpoint')
   }
+  async function checkProfile() {
+    const result = await invoke('desktop_request', { request: { op: 'config' } })
+    const profile = result.body.runtime_profile
+    if (result.status !== 200 || profile?.kind !== 'desktop-only' || profile.orjson_available !== false) {
+      throw new Error('Native smoke did not use the isolated desktop-only runtime')
+    }
+  }
   async function checkUsage() {
     await wait(() => text('[aria-label="Review token usage"] p', '306 tokens across the completed review.'))
     await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 1: 256 input · 50 output · 306 total (reported)'))
@@ -42,6 +49,7 @@
     }
     await wait(() => text('p', 'Test status is not run'))
     await checkUsage()
+    await checkProfile()
     if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
     await signal(sessionStorage.getItem('native-smoke-running') ?
       'Native smoke confirmed reload after first-run recovery' : 'Native smoke confirmed relaunch')
@@ -72,6 +80,7 @@
     await new Promise(resolve => setTimeout(resolve, 250))
   }
   if (!recovered || !clickedStart) throw new Error('Runtime did not recover through Start in the same window')
+  await checkProfile()
   location.hash = '#goals?new'
   // Native configuration produces the registered project without web fixtures.
   await wait(() => document.querySelector('[aria-label=Project] option[value=fixture]'))

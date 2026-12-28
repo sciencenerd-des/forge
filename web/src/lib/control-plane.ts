@@ -189,6 +189,7 @@ export interface RuntimeConfig {
   default_project: string
   provider: { base_url: string; model: string; kind: string }
   roles: Record<string, string>
+  runtime_profile?: { kind: string; version: string | null; orjson_available: boolean }
 }
 
 export interface ProjectSummary {
