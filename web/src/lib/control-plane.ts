@@ -94,6 +94,16 @@ interface CodingReview {
   execution?: "not_run"
   syntax?: "compiled"
   input_tokens: number[]
+  // Older receipts and the Docker-tested path do not carry this evidence.
+  token_usage?: {
+    turns: {
+      prompt_tokens: number
+      completion_tokens: number
+      total_tokens: number | null
+      total_source: 'reported' | 'derived' | 'unavailable'
+    }[]
+    total_tokens: number | null
+  }
   tools: string[]
 }
 export interface SandboxScope {

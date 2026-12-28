@@ -29,6 +29,11 @@
     } })
     if (result.status !== 201) throw new Error('Cannot save native smoke checkpoint')
   }
+  async function checkUsage() {
+    await wait(() => text('[aria-label="Review token usage"] p', '612 tokens across the completed review.'))
+    await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 1: 256 input · 50 output · 306 total (reported)'))
+    await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 2: 256 input · 50 output · 306 total (derived)'))
+  }
   if (localStorage.getItem('native-smoke-goal')) {
     location.hash = localStorage.getItem('native-smoke-goal')
     const patch = await wait(() => text('pre', expected))
@@ -37,6 +42,7 @@
       throw new Error('Review patch is not keyboard focusable and labelled')
     }
     await wait(() => text('p', 'Test status is not run'))
+    await checkUsage()
     if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
     await signal(sessionStorage.getItem('native-smoke-running') ?
       'Native smoke confirmed reload after first-run recovery' : 'Native smoke confirmed relaunch')
@@ -85,6 +91,7 @@
   ;(await button('Run approved review')).click()
   await wait(() => text('pre', expected))
   await wait(() => text('p', 'Test status is not run'))
+  await checkUsage()
   localStorage.setItem('native-smoke-goal', location.hash)
   sessionStorage.setItem('native-smoke-running', 'yes')
   location.reload()

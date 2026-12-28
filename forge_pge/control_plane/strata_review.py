@@ -105,7 +105,18 @@ class StrataProvider(coding.BudgetProvider):
                 or not 1 <= usage["completion_tokens"] <= body["max_tokens"]
                 or "strata_mcp" in reply or self.resident() != identity):
             raise local.LocalProviderError("Strata completion usage or model instance differs from the counted request.")
-        return self._content(reply)
+        # Both component counts have already satisfied the bounded wire
+        # contract. Do not invent a total when a provider supplies a malformed
+        # or contradictory one. Derive only when the field is absent.
+        prompt, completion = usage["prompt_tokens"], usage["completion_tokens"]
+        expected = prompt + completion
+        total, source = None, "unavailable"
+        if "total_tokens" not in usage:
+            total, source = expected, "derived"
+        elif type(usage["total_tokens"]) is int and usage["total_tokens"] == expected:
+            total, source = expected, "reported"
+        return self._content(reply), {"prompt_tokens": prompt, "completion_tokens": completion,
+                                      "total_tokens": total, "total_source": source}
 
 
 @dataclass(frozen=True)
@@ -222,14 +233,15 @@ def execute(scope, digest, key, checkpoint, prepared: ReviewPreparation):
     try:
         provider = _provider(options, key, checkpoint, LIMITS["http_seconds"])
         checkpoint()
-        read = provider.complete_checked(prepared.first_body, prepared.input_tokens, prepared.identity)
+        read, read_usage = provider.complete_checked(prepared.first_body, prepared.input_tokens, prepared.identity)
         name, args = coding._tool(read)
         if name != "read_file" or args["path"] != target:
             raise coding.Rejected("Unexpected scope")
         files = dict(prepared.files)
         body = _body(options, files[target][0].decode("utf-8"))
         count, identity = provider.counted(body, expected=prepared.identity)
-        name, args = coding._tool(provider.complete_checked(body, count, identity))
+        edit, edit_usage = provider.complete_checked(body, count, identity)
+        name, args = coding._tool(edit)
         if name != "edit_file":
             raise coding.Rejected("Unexpected tool")
         coding._save(files, target, name, args, {target}, key)
@@ -240,10 +252,13 @@ def execute(scope, digest, key, checkpoint, prepared: ReviewPreparation):
         if key in patch["patch"]:
             raise coding.Rejected("Patch contains local authentication material")
         checkpoint()
+        turns = [read_usage, edit_usage]
+        totals = [turn["total_tokens"] for turn in turns]
+        usage = {"turns": turns, "total_tokens": sum(totals) if all(t is not None for t in totals) else None}
         return {"status": "review_ready", "reason": None, "commit": scope["commit"], "checks": [],
                 "sandbox": scope, "review": {**patch, "approval_digest": digest, "syntax": "compiled",
                                              "tools": ["read_file", "edit_file"],
-                                             "input_tokens": [prepared.input_tokens, count]}}
+                                             "input_tokens": [prepared.input_tokens, count], "token_usage": usage}}
     except SyntaxError:
         return sandbox.blocked(scope, "The proposed edit did not compile. No code was run.")
     except (local.LocalProviderError, coding.PreflightError):

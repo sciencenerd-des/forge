@@ -136,6 +136,28 @@ export function Receipt({
           <pre tabIndex={0} aria-label="Review-only patch">
             {row.review.patch}
           </pre>
+          {staticReview && (
+            <section className="stack" aria-label="Review token usage">
+              <h4>Measured token usage</h4>
+              {row.review.token_usage ? (
+                <>
+                  <p>{row.review.token_usage.total_tokens === null
+                    ? 'Total tokens unavailable: provider total was invalid or inconsistent.'
+                    : row.review.token_usage.total_tokens.toLocaleString() + ' tokens across the completed review.'}</p>
+                  <ol aria-label="Per-turn token counts">
+                    {row.review.token_usage.turns.map((turn, i) => (
+                      <li key={i}>
+                        Turn {i + 1}: {turn.prompt_tokens.toLocaleString()} input ·{' '}
+                        {turn.completion_tokens.toLocaleString()} output ·{' '}
+                        {turn.total_tokens === null ? 'total unavailable' : turn.total_tokens.toLocaleString() + ' total (' + turn.total_source + ')'}
+                      </li>
+                    ))}
+                  </ol>
+                  <p>Review-only baseline, not proof of a tested fix or efficiency improvement.</p>
+                </>
+              ) : <p>Output and total token counts unavailable in this older receipt.</p>}
+            </section>
+          )}
           <details>
             <summary>Candidate evidence</summary>
             <Facts

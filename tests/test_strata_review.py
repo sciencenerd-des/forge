@@ -132,9 +132,19 @@ def wire():
             message = {"role": "assistant", "content": json.dumps(value)}
             if mode == "remote-tool":
                 message["tool_calls"] = [{"type": "function", "function": {"name": "shell"}}]
+            usage = {"prompt_tokens": count + int(mode == "usage-drift"), "completion_tokens": 50}
+            if mode == "reported-total":
+                usage["total_tokens"] = count + 50
+            elif mode == "mixed-total" and len(state["completions"]) == 1:
+                usage["total_tokens"] = count + 50
+            elif mode == "mixed-invalid-total":
+                usage["total_tokens"] = count + (50 if len(state["completions"]) == 1 else 51)
+            elif mode in ("bad-total-null", "bad-total-bool", "bad-total-string", "bad-total-mismatch", "bad-total-negative"):
+                usage["total_tokens"] = {"bad-total-null": None, "bad-total-bool": True,
+                                         "bad-total-string": "306", "bad-total-mismatch": count + 51,
+                                         "bad-total-negative": -1}[mode]
             self.reply(200, {"model": "other" if mode == "response-model" else MODEL,
-                             "choices": [{"message": message, "finish_reason": "stop"}],
-                             "usage": {"prompt_tokens": count + int(mode == "usage-drift"), "completion_tokens": 50}})
+                             "choices": [{"message": message, "finish_reason": "stop"}], "usage": usage})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         state["port"] = server.server_port
@@ -206,6 +216,11 @@ def test_strata_static_review_exact_count_and_durable_patch(review_project, wire
     done = client.post(route + "/code", headers=STRATA_HEADERS, json=body)
     assert done.is_success, done.text
     _receipt(done.json()["receipt"])
+    assert done.json()["receipt"]["review"]["token_usage"] == {
+        "turns": [{"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "derived"}] * 2,
+        "total_tokens": 612,
+    }
+    assert len(wire["completions"]) == 2
     assert wire["counts"] == [wire["completions"][0], *wire["completions"]]
     assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == done.json()
     restored = TestClient(api.app).get(route.rsplit("/", 1)[0], headers=HEADERS).json()
@@ -213,6 +228,34 @@ def test_strata_static_review_exact_count_and_durable_patch(review_project, wire
     repo = review_project[1]
     assert (repo / TARGET).read_text() == "dirty local work must not be read\n"
     assert not (repo / "unexpected-execution").exists()
+
+
+@pytest.mark.parametrize(("mode", "sources", "total"), [
+    ("reported-total", ["reported", "reported"], 612),
+    ("mixed-total", ["reported", "derived"], 612),
+    ("mixed-invalid-total", ["reported", "unavailable"], None),
+    ("bad-total-null", ["unavailable", "unavailable"], None),
+    ("bad-total-bool", ["unavailable", "unavailable"], None),
+    ("bad-total-string", ["unavailable", "unavailable"], None),
+    ("bad-total-mismatch", ["unavailable", "unavailable"], None),
+    ("bad-total-negative", ["unavailable", "unavailable"], None),
+])
+def test_strata_receipt_usage_provenance_and_persistence(review_project, wire, mode, sources, total):
+    client, route, body = _task(wire)
+    wire["mode"] = mode
+    result = client.post(route + "/code", headers=STRATA_HEADERS, json=body)
+    assert result.is_success, result.text
+    receipt = result.json()["receipt"]
+    _receipt(receipt)
+    usage = receipt["review"]["token_usage"]
+    assert usage == {"turns": [
+        {"prompt_tokens": 256, "completion_tokens": 50,
+         "total_tokens": 306 if source != "unavailable" else None, "total_source": source}
+        for source in sources
+    ], "total_tokens": total}
+    assert client.get(route.rsplit("/", 1)[0], headers=HEADERS).json() == [result.json()]
+    assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == result.json()
+    assert len(wire["completions"]) == 2
 
 
 @pytest.mark.parametrize(("mode", "needle"), [

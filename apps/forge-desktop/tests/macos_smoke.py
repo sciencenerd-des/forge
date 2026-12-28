@@ -109,6 +109,21 @@ def contains(root, table, message):
     return any(message in str(row) for row in rows(root, table))
 
 
+def verified_usage(root):
+    db = root / "state" / "control.db"
+    with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as con:
+        receipt, = con.execute("select receipt from inbox_tasks").fetchone()
+    parsed = json.loads(receipt)
+    assert parsed["review"]["execution"] == "not_run"
+    assert parsed["review"]["token_usage"] == {
+        "turns": [
+            {"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "reported"},
+            {"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "derived"},
+        ],
+        "total_tokens": 612,
+    }
+
+
 def capture(path):
     # Some hosted runners expose a window server without screen-recording permission.
     result = subprocess.run(["/usr/sbin/screencapture", "-x", str(path)], timeout=10, check=False)
@@ -171,7 +186,7 @@ def local_model():
             assert data["model"] == MODEL and data["strata_mcp"] is False and data["tool_choice"] == "none"
             if self.path == "/tokenize":
                 seen["count"].append(data)
-                self.send(200, {"count": 128, "tokens": [4] * 128, "max_model_len": 262144})
+                self.send(200, {"count": 256, "tokens": [4] * 256, "max_model_len": 262144})
                 return
             assert self.path == "/v1/chat/completions" and data == seen["count"][-1]
             seen["generate"].append(data)
@@ -182,9 +197,11 @@ def local_model():
                     "old_string": "return requested", "new_string": "return requested - used"}}
             else:
                 result = {"name": "read_file", "arguments": {"path": "accounting.py"}}
+            usage = {"prompt_tokens": 256, "completion_tokens": 50}
+            if len(seen["generate"]) == 1:
+                usage["total_tokens"] = 306
             self.send(200, {"model": MODEL, "choices": [{"finish_reason": "stop",
-                "message": {"content": json.dumps(result)}}],
-                "usage": {"prompt_tokens": 128, "completion_tokens": 32}})
+                "message": {"content": json.dumps(result)}}], "usage": usage})
 
     with ThreadingHTTPServer(("127.0.0.1", 18991), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -254,6 +271,7 @@ def main():
             records = rows(root, "inbox_tasks")
             assert len(records) == 1 and "review_ready" in str(records) and "not_run" in str(records)
             assert KEY not in str(records) and len(model["generate"]) == 2
+            verified_usage(root)
             assert (checkout / "accounting.py").read_text() == SOURCE
             capture(args.directory / "forge-native-review.png")
             print("Native WebView recovered from invalid config in the same window, approved a Docker-free Strata goal and rendered the saved review-only patch.")
@@ -267,7 +285,8 @@ def main():
             wait(lambda: contains(root, "inbox_sessions", "Native smoke confirmed relaunch"),
                  "saved receipt after native relaunch", timeout=55)
             assert len(model["generate"]) == 2
-            print("Native relaunch rendered the persisted receipt without repeating inference.")
+            verified_usage(root)
+            print("Native relaunch rendered the persisted receipt and 612 verified synthetic tokens without repeating inference.")
         finally:
             shutdown(app, service)
 
