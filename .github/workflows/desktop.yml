@@ -66,6 +66,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/forge-desktop/src-tauri
+      - name: Check native smoke recovery without WebView storage
+        run: node --test apps/forge-desktop/tests/native-smoke.test.cjs
       - name: Install local build and test dependencies
         run: |
           test "$(uname -m)" = arm64
