@@ -12,6 +12,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const BUILD_REVISION: &str = env!("FORGE_DESKTOP_REVISION");
+const PROTOCOL: u64 = 1;
+
 const RUNTIME_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin";
 
 #[derive(Deserialize)]
@@ -176,6 +179,8 @@ impl Runtime {
         private_directory(&state)?;
         let database_path = state.join("control.db");
         refuse_link(&database_path)?;
+        // Validate the paired wheel before passing a key or opening the DB.
+        check_isolated_import(&config.python, &state)?;
         let token = Zeroizing::new(random_hex(32));
         let ready_file = self.dir.join(format!("ready-{}.json", random_hex(16)));
         let mut command = isolated_command(&config.python, &state);
@@ -184,6 +189,7 @@ impl Runtime {
             .env("FORGE_CONTROL_TOKEN", token.as_str())
             .env("FORGE_DESKTOP_CONFIG", &config_path)
             .env("FORGE_DESKTOP_READY", &ready_file)
+            .env("FORGE_DESKTOP_EXPECTED_REVISION", BUILD_REVISION)
             .stdin(Stdio::piped());
         let child = command
             .spawn()
@@ -203,9 +209,6 @@ impl Runtime {
         let deadline = Instant::now() + startup_timeout;
         while Instant::now() < deadline {
             if !matches!(owned.child.try_wait(), Ok(None)) {
-                // Diagnose import/shadowing failures only on early exit to avoid
-                // doubling Python cold-start latency on every healthy launch.
-                check_isolated_import(&config.python, &state)?;
                 return Err("Python passed the isolated import check, but the runtime exited during startup. Check runtime.json projects, private state, and Forge dependencies.");
             }
             if let Ok(file) = File::open(&owned.ready_file) {
@@ -225,6 +228,23 @@ impl Runtime {
                     || !matches!(authenticated, Ok(r) if r.status().is_success())
                 {
                     return Err("The owned runtime did not prove protected readiness.");
+                }
+                let profile = http
+                    .get(format!("http://127.0.0.1:{}/runtime/config", ready.port))
+                    .bearer_auth(token.as_str())
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .ok()
+                    .filter(|response| response.status().is_success())
+                    .and_then(|response| response.json::<serde_json::Value>().ok());
+                if !profile.as_ref().is_some_and(|value| {
+                    let p = &value["runtime_profile"];
+                    p["kind"] == "desktop-only"
+                        && p["orjson_available"] == false
+                        && p["revision"] == BUILD_REVISION
+                        && p["protocol"] == PROTOCOL
+                }) {
+                    return Err("The protected runtime does not match this desktop build. Install its paired wheel.");
                 }
                 owned.service = Some(Service {
                     port: ready.port,
@@ -260,13 +280,18 @@ fn isolated_command(python: &Path, state: &Path) -> Command {
 
 fn check_isolated_import(python: &Path, state: &Path) -> Result<(), &'static str> {
     let mut child = isolated_command(python, state)
-        .args(["-I", "-B", "-c", "import forge_pge.control_plane.desktop"])
+        .args([
+            "-I", "-B", "-c",
+            "import sys; from forge_pge.control_plane.desktop import require_pair; \ntry: require_pair(sys.argv[1], int(sys.argv[2]))\nexcept RuntimeError: sys.exit(42)",
+            BUILD_REVISION, &PROTOCOL.to_string(),
+        ])
         .spawn()
         .map_err(|_| "Cannot execute the configured Python. Check the absolute executable path and permissions.")?;
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) if status.code() == Some(42) => return Err("Runtime version or profile mismatch. Install this app's paired desktop-only wheel in a clean environment."),
             Ok(Some(_)) => return Err("Isolated Forge import failed. Install this Forge revision and its dependencies into the configured Python environment."),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(40)),
             _ => {

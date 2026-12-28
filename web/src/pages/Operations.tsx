@@ -418,6 +418,8 @@ export function Config({
           <Facts rows={{
             Profile: c.runtime_profile.kind === 'desktop-only' ? 'Desktop only' : 'Full Forge or source checkout',
             Version: c.runtime_profile.version ?? 'Unpackaged source',
+            Revision: c.runtime_profile.revision ?? 'Unpaired runtime',
+            Protocol: c.runtime_profile.protocol ?? 'Unknown',
             orjson: c.runtime_profile.orjson_available ? 'Importable (not isolated)' : 'Not importable',
           }} />
           <Alert>{c.runtime_profile.orjson_available && 'This environment does not exclude orjson. Use the isolated desktop-only runtime for local reviews.'}</Alert>

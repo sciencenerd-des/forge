@@ -40,10 +40,11 @@ into that interpreter, and test:
 "/absolute/path/to/configured/python" -I -B -c 'import forge_pge.control_plane.desktop'
 ```
 
-The host runs a bounded version of this probe with its cleared environment and
-private state directory before it attempts authenticated startup. A passing
-import is not proof of matching revision, valid projects, healthy database, or
-protected readiness. Raw subprocess diagnostics are not shown. If startup
+The host runs a bounded compatibility probe with a cleared environment before
+it opens the database or supplies a bearer. The desktop-only wheel must match
+the Rust app's Git build revision and protocol. A successful probe is not
+proof of valid projects, healthy database, or protected readiness; the host
+also verifies the authenticated runtime profile after startup. Raw subprocess diagnostics are not shown. If startup
 still fails, verify registered project fields and private state, then click
 Start local runtime in the same window. Never delete saved state as a routine
 fix. Credentials are not needed for Python diagnostics; check Keychain and the
@@ -65,7 +66,9 @@ and pinned image.
 ## Build and verify
 
 Use the Apple command-line build tools, Rust 1.101.0, Node 22, and the checked-in
-Rust and npm lockfiles. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+Rust and npm lockfiles. Build the paired wheel from the same clean Git revision;
+set `FORGE_DESKTOP_BUILD_REVISION=$(git rev-parse HEAD)` in the build environment
+so incremental Rust builds cannot retain a previous revision. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```sh
 npm --prefix web ci
@@ -121,6 +124,12 @@ python3 -m venv .desktop-runtime
 .desktop-runtime/bin/python -m pip check
 .desktop-runtime/bin/python -I -B -c 'from forge_pge.control_plane.desktop import runtime_profile; print(runtime_profile())'
 ```
+
+For a downloaded app pair, use the **included** wheel rather than building
+an unrelated revision. The CI artifact contains the app ZIP, wheel and
+`Forge-desktop-pair.json` with SHA-256 checksums, Git revision and protocol.
+Verify these through the trusted artifact download; hashes detect accidental
+changes, not a signature or independent proof of provenance.
 
 Use the absolute `.desktop-runtime/bin/python` path in the desktop configuration.
 Do not install the full Forge package in that environment. The sidecar refuses

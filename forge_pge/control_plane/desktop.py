@@ -18,6 +18,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.routing import compile_path
 
+from .desktop_contract import PROTOCOL, build_identity, matches_pair
+
 
 def runtime_profile() -> dict:
     """Identify the installed desktop profile without importing orjson."""
@@ -36,7 +38,14 @@ def runtime_profile() -> dict:
         "kind": "desktop-only" if lean else "full-or-source",
         "version": lean or full,
         "orjson_available": available,
+        **build_identity(),
     }
+
+
+def require_pair(revision: str, protocol: int) -> None:
+    """Fail before application imports or database creation."""
+    if not matches_pair(runtime_profile(), revision, protocol):
+        raise RuntimeError("Install the matching desktop-only runtime wheel in a clean environment.")
 
 
 class Project(BaseModel):
@@ -163,6 +172,9 @@ def main():
     os.umask(0o077)
     if not re.fullmatch(r"[a-f0-9]{64}", os.environ.get("FORGE_CONTROL_TOKEN", "")):
         raise SystemExit("Desktop runtime requires a fresh host credential.")
+    expected = os.environ.get("FORGE_DESKTOP_EXPECTED_REVISION")
+    if expected is not None:
+        require_pair(expected, PROTOCOL)
     # The trusted host launches this process in its private state directory.
     # A fixed relative URL keeps filesystem characters out of URL parsing.
     os.environ["FORGE_CONTROL_DATABASE_URL"] = "sqlite:///./control.db"

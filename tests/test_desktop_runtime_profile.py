@@ -20,6 +20,7 @@ def test_runtime_profile_rejects_mixed_lean_environment(monkeypatch, packages, a
         return packages[name]
 
     monkeypatch.setattr(desktop, "version", installed)
+    monkeypatch.setattr(desktop, "build_identity", lambda: {"revision": "a" * 40, "protocol": 1})
     monkeypatch.delitem(desktop.sys.modules, "orjson", raising=False)
     monkeypatch.setattr(desktop.importlib.util, "find_spec", lambda name: object() if available else None)
     if expected is None:
@@ -30,4 +31,27 @@ def test_runtime_profile_rejects_mixed_lean_environment(monkeypatch, packages, a
             "kind": expected,
             "version": packages.get("forge-pge-desktop-runtime") or packages.get("forge-pge"),
             "orjson_available": available,
+            "revision": "a" * 40,
+            "protocol": 1,
         }
+
+
+@pytest.mark.parametrize(("change", "accepted"), [
+    ({}, True),
+    ({"revision": "b" * 40}, False),
+    ({"protocol": 2}, False),
+    ({"protocol": True}, False),
+    ({"kind": "full-or-source"}, False),
+    ({"orjson_available": True}, False),
+    ({"revision": None}, False),
+])
+def test_exact_app_runtime_pair(monkeypatch, change, accepted):
+    monkeypatch.setattr(desktop, "runtime_profile", lambda: {
+        "kind": "desktop-only", "orjson_available": False,
+        "revision": "a" * 40, "protocol": 1, **change,
+    })
+    if accepted:
+        desktop.require_pair("a" * 40, 1)
+    else:
+        with pytest.raises(RuntimeError, match="matching desktop-only"):
+            desktop.require_pair("a" * 40, 1)

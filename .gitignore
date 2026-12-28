@@ -54,3 +54,5 @@ evals/results/*.json
 .desktop-build/
 .desktop-runtime/
 desktop-dist/
+
+.desktop-smoke-runtime/

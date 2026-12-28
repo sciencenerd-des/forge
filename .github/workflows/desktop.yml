@@ -9,6 +9,7 @@ on:
       - 'tests/test_desktop_sidecar.py'
       - 'tests/test_desktop_runtime_profile.py'
       - 'scripts/build_desktop_runtime.py'
+      - 'scripts/desktop_pair.py'
       - '.github/workflows/desktop.yml'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -33,6 +34,7 @@ jobs:
       - name: Build and validate the isolated desktop runtime
         run: |
           python -m pip install build
+          echo "FORGE_DESKTOP_BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           python scripts/build_desktop_runtime.py --outdir desktop-dist
           python -m venv .desktop-runtime
           .desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl pytest
@@ -70,6 +72,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           python -m pip install build
+          echo "FORGE_DESKTOP_BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           python scripts/build_desktop_runtime.py --outdir desktop-dist
           python -m venv .desktop-runtime
           .desktop-runtime/bin/python -m pip install desktop-dist/forge_pge_desktop_runtime-*.whl
@@ -90,6 +93,8 @@ jobs:
           lipo "$app/Contents/MacOS/forge-desktop" -verify_arch arm64
           ditto -c -k --keepParent "$app" ../../desktop-evidence/Forge-macOS-ARM64.app.zip
           shasum -a 256 ../../desktop-evidence/Forge-macOS-ARM64.app.zip > ../../desktop-evidence/Forge-macOS-ARM64.sha256
+          cp ../../desktop-dist/forge_pge_desktop_runtime-*.whl ../../desktop-evidence/
+          python ../../scripts/desktop_pair.py ../../desktop-evidence --revision "$FORGE_DESKTOP_BUILD_REVISION"
       - name: Build the disposable native UI test bundle
         run: |
           cp apps/forge-desktop/tests/native-smoke.js web/dist/native-smoke.js
@@ -102,7 +107,12 @@ jobs:
           codesign --force --deep --sign - 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge Native Smoke.app'
       - name: Launch actual packages, approve a Strata goal and verify reload and shutdown
         run: |
-          .desktop-runtime/bin/python apps/forge-desktop/tests/macos_smoke.py desktop-smoke/Forge.app \
+          python scripts/desktop_pair.py desktop-evidence --verify --revision "$FORGE_DESKTOP_BUILD_REVISION"
+          python -m venv .desktop-smoke-runtime
+          .desktop-smoke-runtime/bin/python -m pip install desktop-evidence/forge_pge_desktop_runtime-*.whl
+          .desktop-smoke-runtime/bin/python -m pip check
+          .desktop-smoke-runtime/bin/python -I -B -c 'import os; from forge_pge.control_plane.desktop import require_pair; require_pair(os.environ["FORGE_DESKTOP_BUILD_REVISION"], 1)'
+          .desktop-smoke-runtime/bin/python apps/forge-desktop/tests/macos_smoke.py desktop-smoke/Forge.app \
             'apps/forge-desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Forge Native Smoke.app' \
             "$RUNNER_TEMP/forge-native-evidence"
           find "$RUNNER_TEMP/forge-native-evidence" -maxdepth 1 -name '*.png' -exec cp {} desktop-evidence/ \;

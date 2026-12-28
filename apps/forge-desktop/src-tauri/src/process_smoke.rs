@@ -66,7 +66,7 @@ fn rust_owns_real_python_and_persists_an_approved_git_receipt() {
     let mut runtime = Runtime::new(data.clone());
     let ready = runtime.start();
     assert_eq!(ready.state, "ready", "{}", ready.message);
-    let mut second = Runtime::new(data);
+    let mut second = Runtime::new(data.clone());
     assert_eq!(second.start().state, "blocked");
     let endpoint = runtime.service().unwrap();
     let call = |req| -> Value {
@@ -112,6 +112,26 @@ fn rust_owns_real_python_and_persists_an_approved_git_receipt() {
             .unwrap();
     assert_eq!(persisted["body"][0]["receipt"]["status"], "passed");
     runtime.stop();
+
+    // Upgrade/restart verification uses a consistent SQLite backup, not a
+    // potentially live raw file copy. The original stopped state stays intact.
+    let db = data.join("state/control.db");
+    let original = fs::read(&db).unwrap();
+    let restored_dir = root.join("restored-copy");
+    fs::create_dir_all(restored_dir.join("state")).unwrap();
+    fs::copy(data.join("runtime.json"), restored_dir.join("runtime.json")).unwrap();
+    assert!(Command::new(&python)
+        .args(["-I", "-B", "-c",
+            "import sqlite3,sys; a=sqlite3.connect(sys.argv[1]); b=sqlite3.connect(sys.argv[2]); a.backup(b); b.close(); a.close()"])
+        .arg(&db).arg(restored_dir.join("state/control.db")).status().unwrap().success());
+    let mut restored = Runtime::new(restored_dir);
+    assert_eq!(restored.start().state, "ready");
+    let persisted = serde_json::to_value(send(restored.service().unwrap(), Request::Tasks { session }).unwrap()).unwrap();
+    assert_eq!(persisted["body"][0]["receipt"]["status"], "passed");
+    assert_eq!(restored.stop().state, "stopped");
+    drop(restored);
+    assert_eq!(fs::read(&db).unwrap(), original);
+
     drop(runtime);
     drop(second);
     fs::remove_dir_all(root).unwrap();
@@ -172,6 +192,13 @@ fn isolated_import_and_config_failures_recover_in_same_runtime() {
     assert!(failed.message.starts_with("Isolated Forge import failed."));
     assert!(!failed.message.contains("forge_fixture_nonexistent_dependency"));
     assert!(runtime.service().is_none());
+
+    // A valid-looking but unpaired runtime is rejected before the DB is opened.
+    fs::write(package.join("desktop.py"), "def require_pair(revision, protocol):\n    raise RuntimeError('mismatch')\n").unwrap();
+    let failed = runtime.start();
+    assert!(failed.message.starts_with("Runtime version or profile mismatch."));
+    assert!(runtime.service().is_none());
+    assert!(!state.join("control.db").exists());
 
     // A valid interpreter but invalid project config is a distinct startup failure.
     fs::write(runtime.config_path(), json!({"python": python,
