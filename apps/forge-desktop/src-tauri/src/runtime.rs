@@ -383,13 +383,13 @@ mod tests {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
-    fn startup_timeout_does_not_claim_an_import_probe_passed() {
+    fn startup_timeout_after_one_credential_free_pair_probe() {
         let root = std::env::temp_dir().join(format!("forge-timeout-{}", random_hex(12)));
         fs::create_dir(&root).unwrap();
         let interpreter = root.join("stalling-fixture");
         fs::write(
             &interpreter,
-            "#!/bin/sh\nif [ \"$3\" = -c ]; then touch unexpected-probe; exit 0; fi\nread -r unused\n",
+            "#!/bin/sh\nif [ \"$3\" = -c ]; then\n  [ -z \"${FORGE_CONTROL_TOKEN:-}\" ] || exit 88\n  printf 'probe\\n' >> pair-probes\n  exit 0\nfi\n[ -n \"${FORGE_CONTROL_TOKEN:-}\" ] || exit 89\ntouch launched\nread -r unused\n",
         )
         .unwrap();
         fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
@@ -400,10 +400,41 @@ mod tests {
         )
         .unwrap();
 
-        let failure = runtime.start_child(Duration::from_millis(200)).unwrap_err();
+        let failure = runtime.start_child(Duration::from_millis(750)).unwrap_err();
         assert!(failure.starts_with("The protected runtime did not become ready in time."));
         assert!(!failure.contains("import check"));
-        assert!(!root.join("state/unexpected-probe").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("state/pair-probes")).unwrap(),
+            "probe\n"
+        );
+        assert!(root.join("state/launched").exists());
+        assert!(!root.join("state/control.db").exists());
+        assert!(runtime.service().is_none());
+        drop(runtime);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mismatched_pair_is_rejected_before_launching_the_service() {
+        let root = std::env::temp_dir().join(format!("forge-mismatch-{}", random_hex(12)));
+        fs::create_dir(&root).unwrap();
+        let interpreter = root.join("mismatched-fixture");
+        fs::write(
+            &interpreter,
+            "#!/bin/sh\nif [ \"$3\" = -c ]; then exit 42; fi\ntouch unexpected-launch\n",
+        )
+        .unwrap();
+        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut runtime = Runtime::new(root.clone());
+        fs::write(
+            runtime.config_path(),
+            serde_json::json!({"python": interpreter}).to_string(),
+        )
+        .unwrap();
+        let failure = runtime.start_child(Duration::from_millis(200)).unwrap_err();
+        assert!(failure.starts_with("Runtime version or profile mismatch."));
+        assert!(!root.join("state/unexpected-launch").exists());
+        assert!(!root.join("state/control.db").exists());
         assert!(runtime.service().is_none());
         drop(runtime);
         fs::remove_dir_all(root).unwrap();
