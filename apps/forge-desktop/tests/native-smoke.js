@@ -30,9 +30,8 @@
     if (result.status !== 201) throw new Error('Cannot save native smoke checkpoint')
   }
   async function checkUsage() {
-    await wait(() => text('[aria-label="Review token usage"] p', '612 tokens across the completed review.'))
+    await wait(() => text('[aria-label="Review token usage"] p', '306 tokens across the completed review.'))
     await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 1: 256 input · 50 output · 306 total (reported)'))
-    await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 2: 256 input · 50 output · 306 total (derived)'))
   }
   if (localStorage.getItem('native-smoke-goal')) {
     location.hash = localStorage.getItem('native-smoke-goal')

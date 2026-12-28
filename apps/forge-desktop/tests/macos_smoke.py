@@ -118,9 +118,8 @@ def verified_usage(root):
     assert parsed["review"]["token_usage"] == {
         "turns": [
             {"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "reported"},
-            {"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "derived"},
         ],
-        "total_tokens": 612,
+        "total_tokens": 306,
     }
 
 
@@ -191,15 +190,10 @@ def local_model():
             assert self.path == "/v1/chat/completions" and data == seen["count"][-1]
             seen["generate"].append(data)
             user = json.loads(data["messages"][-1]["content"])
-            if "read_file_result" in user:
-                assert user["read_file_result"] == SOURCE
-                result = {"name": "edit_file", "arguments": {"path": "accounting.py",
-                    "old_string": "return requested", "new_string": "return requested - used"}}
-            else:
-                result = {"name": "read_file", "arguments": {"path": "accounting.py"}}
-            usage = {"prompt_tokens": 256, "completion_tokens": 50}
-            if len(seen["generate"]) == 1:
-                usage["total_tokens"] = 306
+            assert user["read_file_result"] == SOURCE
+            result = {"name": "edit_file", "arguments": {"path": "accounting.py",
+                "old_string": "return requested", "new_string": "return requested - used"}}
+            usage = {"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306}
             self.send(200, {"model": MODEL, "choices": [{"finish_reason": "stop",
                 "message": {"content": json.dumps(result)}}], "usage": usage})
 
@@ -270,7 +264,7 @@ def main():
                  "Strata review and rendered receipt after native WebView recovery and reload", timeout=120)
             records = rows(root, "inbox_tasks")
             assert len(records) == 1 and "review_ready" in str(records) and "not_run" in str(records)
-            assert KEY not in str(records) and len(model["generate"]) == 2
+            assert KEY not in str(records) and len(model["generate"]) == 1
             verified_usage(root)
             assert (checkout / "accounting.py").read_text() == SOURCE
             capture(args.directory / "forge-native-review.png")
@@ -284,9 +278,9 @@ def main():
             service = wait(lambda: ready(root), "owned runtime after app relaunch")
             wait(lambda: contains(root, "inbox_sessions", "Native smoke confirmed relaunch"),
                  "saved receipt after native relaunch", timeout=55)
-            assert len(model["generate"]) == 2
+            assert len(model["generate"]) == 1
             verified_usage(root)
-            print("Native relaunch rendered the persisted receipt and 612 verified synthetic tokens without repeating inference.")
+            print("Native relaunch rendered the persisted receipt and 306 verified synthetic tokens without repeating inference.")
         finally:
             shutdown(app, service)
 

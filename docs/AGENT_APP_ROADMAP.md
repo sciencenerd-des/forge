@@ -528,8 +528,14 @@ context, loaded canonical identity, and completion usage must agree. The
 request ceiling is 12,288 tokens or the context less Strata's eight-token
 margin, whichever is smaller. Forge reserves 4,096 output tokens.
 
-A one-shot approved launch can request one read and one exact edit of the
-pinned file. Forge compiles the proposed text and compares it in memory. No
+A one-shot approved launch reads the sole pinned file deterministically during
+preflight and sends the exact full counted prompt for one edit generation. It
+does not ask the model to request the already-approved read. The new prompt
+and contract invalidate older unspent scopes; existing receipts are retained.
+The approved generation has a bounded 180-second request timeout and a
+330-second claim deadline. The read, edit, compilation and diff constraints
+are unchanged; failed stages report fixed diagnostic labels without raw output.
+Forge compiles the proposed text and compares it in memory. No
 module is imported or executed, no tests run, and no changes are written or
 applied. The durable receipt shows review ready and test status not run.
 Review the patch and run a separate trusted test workflow before applying.

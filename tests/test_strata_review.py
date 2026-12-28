@@ -122,23 +122,18 @@ def wire():
                 state["release"].wait(8)
             user = json.loads(req["messages"][-1]["content"])
             assert user["target"] == TARGET and user["goal"] == GOAL
-            if "read_file_result" in user:
-                assert user["read_file_result"] == SOURCE
-                value = {"name": "edit_file", "arguments": {"path": "../outside.py" if mode == "escape" else TARGET,
-                        "old_string": "return requested",
-                        "new_string": "return (" if mode == "syntax" else "return requested - used"}}
-            else:
+            assert user["read_file_result"] == SOURCE
+            value = {"name": "edit_file", "arguments": {"path": "../outside.py" if mode == "escape" else TARGET,
+                     "old_string": "not present" if mode == "bad-match" else "return requested",
+                     "new_string": "return (" if mode == "syntax" else "return requested - used"}}
+            if mode == "unexpected-read":
                 value = {"name": "read_file", "arguments": {"path": TARGET}}
-            message = {"role": "assistant", "content": json.dumps(value)}
+            message = {"role": "assistant", "content": "not an edit" if mode == "bad-json" else json.dumps(value)}
             if mode == "remote-tool":
                 message["tool_calls"] = [{"type": "function", "function": {"name": "shell"}}]
             usage = {"prompt_tokens": count + int(mode == "usage-drift"), "completion_tokens": 50}
             if mode == "reported-total":
                 usage["total_tokens"] = count + 50
-            elif mode == "mixed-total" and len(state["completions"]) == 1:
-                usage["total_tokens"] = count + 50
-            elif mode == "mixed-invalid-total":
-                usage["total_tokens"] = count + (50 if len(state["completions"]) == 1 else 51)
             elif mode in ("bad-total-null", "bad-total-bool", "bad-total-string", "bad-total-mismatch", "bad-total-negative"):
                 usage["total_tokens"] = {"bad-total-null": None, "bad-total-bool": True,
                                          "bad-total-string": "306", "bad-total-mismatch": count + 51,
@@ -213,15 +208,17 @@ def test_strata_static_review_exact_count_and_durable_patch(review_project, wire
     assert ready.json() == {**body, "input_tokens": 256, "output_reserve": 4096,
                             "model_context": 262144, "request_limit": 12288}
     assert ready.headers["cache-control"] == "no-store" and not wire["completions"]
+    assert json.loads(wire["counts"][0]["messages"][-1]["content"])["read_file_result"] == SOURCE
     done = client.post(route + "/code", headers=STRATA_HEADERS, json=body)
     assert done.is_success, done.text
     _receipt(done.json()["receipt"])
     assert done.json()["receipt"]["review"]["token_usage"] == {
-        "turns": [{"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "derived"}] * 2,
-        "total_tokens": 612,
+        "turns": [{"prompt_tokens": 256, "completion_tokens": 50, "total_tokens": 306, "total_source": "derived"}],
+        "total_tokens": 306,
     }
-    assert len(wire["completions"]) == 2
+    assert len(wire["completions"]) == 1
     assert wire["counts"] == [wire["completions"][0], *wire["completions"]]
+    assert done.json()["receipt"]["review"]["tools"] == ["host_pinned_read", "edit_file"]
     assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == done.json()
     restored = TestClient(api.app).get(route.rsplit("/", 1)[0], headers=HEADERS).json()
     assert restored == [done.json()]
@@ -231,14 +228,13 @@ def test_strata_static_review_exact_count_and_durable_patch(review_project, wire
 
 
 @pytest.mark.parametrize(("mode", "sources", "total"), [
-    ("reported-total", ["reported", "reported"], 612),
-    ("mixed-total", ["reported", "derived"], 612),
-    ("mixed-invalid-total", ["reported", "unavailable"], None),
-    ("bad-total-null", ["unavailable", "unavailable"], None),
-    ("bad-total-bool", ["unavailable", "unavailable"], None),
-    ("bad-total-string", ["unavailable", "unavailable"], None),
-    ("bad-total-mismatch", ["unavailable", "unavailable"], None),
-    ("bad-total-negative", ["unavailable", "unavailable"], None),
+    ("reported-total", ["reported"], 306),
+    ("", ["derived"], 306),
+    ("bad-total-null", ["unavailable"], None),
+    ("bad-total-bool", ["unavailable"], None),
+    ("bad-total-string", ["unavailable"], None),
+    ("bad-total-mismatch", ["unavailable"], None),
+    ("bad-total-negative", ["unavailable"], None),
 ])
 def test_strata_receipt_usage_provenance_and_persistence(review_project, wire, mode, sources, total):
     client, route, body = _task(wire)
@@ -255,7 +251,7 @@ def test_strata_receipt_usage_provenance_and_persistence(review_project, wire, m
     ], "total_tokens": total}
     assert client.get(route.rsplit("/", 1)[0], headers=HEADERS).json() == [result.json()]
     assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == result.json()
-    assert len(wire["completions"]) == 2
+    assert len(wire["completions"]) == 1
 
 
 @pytest.mark.parametrize(("mode", "needle"), [
@@ -290,13 +286,36 @@ def test_strata_launch_rechecks_saved_approval_and_readiness(review_project, wir
     assert wire["paths"] == calls
 
 
-@pytest.mark.parametrize("mode", ["usage-drift", "response-model", "remote-tool", "escape", "syntax"])
+@pytest.mark.parametrize("mode", ["usage-drift", "response-model", "remote-tool", "escape", "syntax", "bad-json", "bad-match", "unexpected-read"])
 def test_strata_rejects_unverified_generation(review_project, wire, mode):
     client, route, body = _task(wire)
     wire["mode"] = mode
     reply = client.post(route + "/code", headers=STRATA_HEADERS, json=body).json()
     assert reply["receipt"]["status"] == "blocked" and not reply["receipt"].get("review")
     assert reply["receipt"]["checks"] == [] and KEY not in str(reply)
+    assert len(wire["completions"]) == 1
+    if mode in ("bad-json", "unexpected-read", "escape"):
+        assert "not one permitted exact edit" in reply["receipt"]["reason"]
+    if mode == "bad-match":
+        assert "failed exact match" in reply["receipt"]["reason"]
+
+
+def test_strata_generation_timeout_is_actionable_and_does_not_repeat(review_project, wire, monkeypatch):
+    client, route, body = _task(wire)
+    calls = []
+
+    def timeout(provider, request, count, identity):
+        calls.append((provider.timeout, count))
+        raise inbox.strata.local.LocalProviderTimeout("synthetic private response must not be shown")
+
+    monkeypatch.setattr(inbox.strata.StrataProvider, "complete_checked", timeout)
+    result = client.post(route + "/code", headers=STRATA_HEADERS, json=body).json()
+    assert result["receipt"]["status"] == "blocked"
+    assert "generation timed out" in result["receipt"]["reason"]
+    assert "synthetic private response" not in str(result)
+    assert calls == [(180, 256)]
+    assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == result
+    assert calls == [(180, 256)]
 
 
 def test_strata_review_cancel_prevents_patch_publication(review_project, wire):
@@ -340,4 +359,4 @@ def test_strata_browser(review_project, wire, monkeypatch):
         task = db.query(inbox.InboxTask).one()
         assert task.state == "complete"
         _receipt(task.receipt)
-    assert len(wire["completions"]) == 2
+    assert len(wire["completions"]) == 1

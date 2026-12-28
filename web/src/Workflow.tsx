@@ -22,7 +22,7 @@ function describe(task: InboxTask, codingChecked: boolean) {
       return {
         current: 3,
         tone: receipt.status === 'passed' ? 'pass' : 'halt',
-        notes: ['Saved', 'Granted', receipt.checks.length ? 'Recorded' : 'Unknown', receipt.status],
+        notes: ['Saved', 'Granted', receipt.checks.length ? 'Recorded' : task.claimed_at ? 'Claimed' : 'Unknown', receipt.status],
       }
     case 'checking':
       return {
