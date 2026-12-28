@@ -88,11 +88,12 @@ class StrataProvider(coding.BudgetProvider):
         reply = self._request("POST", "/tokenize", body)
         tokens, count = reply.get("tokens"), reply.get("count")
         if (type(count) is not int or count <= 0 or not isinstance(tokens, list) or len(tokens) != count
-                or any(type(token) is not int or token < 0 for token in tokens)
                 or type(reply.get("max_model_len")) is not int or reply["max_model_len"] != identity[0]):
             raise local.LocalProviderError("Exact Strata token count or effective context is unavailable.")
         if count + body["max_tokens"] > request_limit(identity[0]):
             raise coding.PreflightError(409, "The exact Strata prompt and output reserve exceed the request limit.")
+        if any(type(token) is not int or token < 0 for token in tokens):
+            raise local.LocalProviderError("Exact Strata token count or effective context is unavailable.")
         if self.resident() != identity:
             raise local.LocalProviderError("The loaded Strata model instance or context changed.")
         return count, identity
@@ -138,7 +139,7 @@ def _options(*, goal_id, run_id, goal, model, target, expires_at, endpoint_url):
 
 
 def _read(checkout, commit, target):
-    baseline = sandbox.archive_commit(checkout, commit, target=target)
+    baseline = sandbox.archive_commit(checkout, commit, target=target, max_bytes=LIMITS["archive_bytes"])
     files = review._files(baseline)
     if (len(baseline) > LIMITS["archive_bytes"] or set(files) != {target}
             or not 1 <= len(files[target][0]) <= LIMITS["file_bytes"]):
@@ -193,7 +194,7 @@ def preflight(checkout, scope, key):
                 raise sandbox.ScopeUnavailable("The review scope changed.")
             baseline, files = _read(checkout, scope["commit"], options["target"])
             if (len(baseline) != scope["archive_bytes"] or review._sha(baseline) != scope["archive_sha256"]
-                    or key in options["goal"] or key in options["model"]
+                    or key in options["goal"] or key in options["model"] or key in options["target"]
                     or key.encode() in files[options["target"]][0]):
                 raise sandbox.ScopeUnavailable("Pinned review input changed or contains the local credential.")
         except (ValueError, local.LocalProviderError):
@@ -202,6 +203,13 @@ def preflight(checkout, scope, key):
         body = _body(options)
         try:
             provider.require_auth()
+        except local.LocalProviderHTTPError as exc:
+            raise coding.PreflightError(424, f"Strata authentication probe returned HTTP {exc.status}.") from None
+        except local.LocalProviderTimeout:
+            raise coding.PreflightError(504, "Strata readiness request timed out.") from None
+        except local.LocalProviderError as exc:
+            raise coding.PreflightError(424, str(exc)) from None
+        try:
             count, identity = provider.counted(body)
         except local.LocalProviderHTTPError as exc:
             if exc.status in (401, 403):
@@ -246,7 +254,9 @@ def execute(scope, digest, key, checkpoint, prepared: ReviewPreparation):
                                              "input_tokens": [prepared.input_tokens, count]}}
     except SyntaxError:
         return sandbox.blocked(scope, "The proposed edit did not compile. No code was run.")
-    except (local.LocalProviderError, coding.PreflightError):
+    except coding.PreflightError:
+        return sandbox.blocked(scope, "The exact Strata prompt and output reserve exceeded the request limit.")
+    except local.LocalProviderError:
         return sandbox.blocked(scope, "Strata model identity or exact completion evidence is unavailable.")
     except (ValueError, TypeError, OSError, RecursionError):
         return sandbox.blocked(scope, "The proposed edit was rejected by the approved static review scope.")

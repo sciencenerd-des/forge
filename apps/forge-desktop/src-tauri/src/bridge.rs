@@ -78,7 +78,7 @@ struct Route {
 
 fn path_id(id: &str) -> Result<&str, &'static str> {
     if id.is_empty()
-        || id.len() > 80
+        || id.len() > 64
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
