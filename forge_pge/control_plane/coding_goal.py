@@ -79,18 +79,30 @@ class BudgetProvider(local.LocalProvider):
     @contextmanager
     def _guard(self, conn):
         self.checkpoint()
+        # Each provider supplies its own validated, approval-bound timeout.
+        # Using the coding module's fixed limit here silently truncated
+        # longer Strata requests while the provider was still processing.
+        deadline = time.monotonic() + self.timeout
         conn.connect()
         stream = conn.sock
-        done = Event()
+        done, expired = Event(), Event()
 
         def watch():
-            for _ in range(4 * LIMITS["http_seconds"]):
-                if done.wait(0.25):
+            while not done.is_set():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    if done.is_set():
+                        return
+                    expired.set()
+                    break
+                if done.wait(min(0.25, left)):
                     return
                 try:
                     self.checkpoint()
                 except Exception:
                     break
+            else:
+                return
             try:
                 stream.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -100,7 +112,14 @@ class BudgetProvider(local.LocalProvider):
         watcher.start()
         try:
             self.checkpoint()
-            yield
+            try:
+                yield
+            except Exception:
+                if expired.is_set():
+                    raise local.LocalProviderTimeout("Local provider request timed out") from None
+                raise
+            if expired.is_set() or time.monotonic() >= deadline:
+                raise local.LocalProviderTimeout("Local provider request timed out")
         finally:
             done.set()
             watcher.join(timeout=1)

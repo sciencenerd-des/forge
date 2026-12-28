@@ -300,6 +300,48 @@ def test_strata_rejects_unverified_generation(review_project, wire, mode):
         assert "failed exact match" in reply["receipt"]["reason"]
 
 
+def test_strata_watchdog_uses_provider_timeout_not_coding_default(monkeypatch):
+    # The local Strata timeout must not inherit the independent Docker
+    # coding request budget. This is an offline deterministic regression.
+    monkeypatch.setitem(inbox.coding.LIMITS, "http_seconds", 1)
+    stopped = Event()
+
+    class Socket:
+        def shutdown(self, _how):
+            stopped.set()
+
+    class Connection:
+        sock = Socket()
+
+        def connect(self):
+            pass
+
+    provider = inbox.strata.StrataProvider(MODEL, KEY, 3)
+    with provider._guard(Connection()):
+        assert not stopped.wait(1.3), "The unrelated one-second coding limit interrupted Strata."
+    assert not stopped.is_set()
+
+
+def test_strata_watchdog_reports_its_own_deadline(monkeypatch):
+    monkeypatch.setitem(inbox.coding.LIMITS, "http_seconds", 3)
+    stopped = Event()
+
+    class Socket:
+        def shutdown(self, _how):
+            stopped.set()
+
+    class Connection:
+        sock = Socket()
+
+        def connect(self):
+            pass
+
+    provider = inbox.strata.StrataProvider(MODEL, KEY, 1)
+    with pytest.raises(inbox.strata.local.LocalProviderTimeout, match="timed out"):
+        with provider._guard(Connection()):
+            assert stopped.wait(2), "Provider watchdog did not close the timed-out request."
+
+
 def test_strata_generation_timeout_is_actionable_and_does_not_repeat(review_project, wire, monkeypatch):
     client, route, body = _task(wire)
     calls = []
