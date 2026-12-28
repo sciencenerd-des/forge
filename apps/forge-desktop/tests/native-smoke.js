@@ -7,7 +7,7 @@
   const deadline = Date.now() + 120000
   async function wait(get) {
     while (Date.now() < deadline) {
-      const value = get()
+      const value = await get()
       if (value) return value
       await new Promise((resolve) => setTimeout(resolve, 75))
     }
@@ -34,8 +34,37 @@
     await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 1: 256 input · 50 output · 306 total (reported)'))
     await wait(() => text('[aria-label="Per-turn token counts"] li', 'Turn 2: 256 input · 50 output · 306 total (derived)'))
   }
-  if (localStorage.getItem('native-smoke-goal')) {
-    location.hash = localStorage.getItem('native-smoke-goal')
+  // WebKit storage belongs to a WebView, not the durable Forge goal store.
+  // On a fresh window or reload, find the original goal through the protected
+  // bridge and use the rendered Saved goals list, not a browser storage flag.
+  const startup = await wait(async () => {
+    const status = await invoke('desktop_status')
+    if (status.state === 'blocked') return { sessions: [] }
+    if (status.state !== 'ready') return null
+    let result
+    try {
+      result = await invoke('desktop_request', { request: { op: 'sessions' } })
+    } catch {
+      return null // The supervisor may briefly be locked during startup.
+    }
+    if (result.status !== 200 || !Array.isArray(result.body)) {
+      throw new Error('Cannot read saved native smoke sessions')
+    }
+    return { sessions: result.body }
+  })
+  const saved = startup.sessions.filter(row => row.project_id === 'fixture' && row.title === goal)
+  const reloaded = startup.sessions.some(row => row.id === '80936c0e-0b28-4600-9000-000000000001')
+  if (saved.length > 1 || (reloaded && saved.length !== 1)) {
+    throw new Error('Native smoke goal identity is missing or ambiguous')
+  }
+  if (saved.length === 1) {
+    location.hash = '#goals'
+    const refresh = await wait(() => document.querySelector('button[aria-label="Refresh workspace"]:not(:disabled)'))
+    refresh.click()
+    const url = '#goals/' + encodeURIComponent(saved[0].id)
+    const link = await wait(() => [...document.querySelectorAll('section.saved a')]
+      .find(node => node.getAttribute('href') === url && node.textContent.includes(goal)))
+    link.click()
     const patch = await wait(() => text('pre', expected))
     patch.focus()
     if (document.activeElement !== patch || patch.getAttribute('aria-label') !== 'Review-only patch') {
@@ -44,7 +73,7 @@
     await wait(() => text('p', 'Test status is not run'))
     await checkUsage()
     if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
-    await signal(sessionStorage.getItem('native-smoke-running') ?
+    await signal(!reloaded ?
       'Native smoke confirmed reload after first-run recovery' : 'Native smoke confirmed relaunch')
     return
   }
@@ -92,8 +121,6 @@
   await wait(() => text('pre', expected))
   await wait(() => text('p', 'Test status is not run'))
   await checkUsage()
-  localStorage.setItem('native-smoke-goal', location.hash)
-  sessionStorage.setItem('native-smoke-running', 'yes')
   location.reload()
 })().catch((error) => {
   const message = document.createElement('p')
