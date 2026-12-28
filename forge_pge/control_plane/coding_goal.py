@@ -151,14 +151,21 @@ def _check_deadline(deadline):
         raise PreflightError(504, "Coding readiness check timed out. Try checking again.")
 
 
-def _check_daemon():
+def _remaining(deadline, cap):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise PreflightError(504, "Coding readiness check timed out. Try checking again.")
+    return min(left, cap)
+
+
+def _check_daemon(timeout=5):
     base = sandbox.docker_base()
     if not base:
         raise PreflightError(424, "Local Docker is unavailable. Start the local sandbox engine.")
     try:
         result = subprocess.run([*base, "version", "--format={{.Server.Version}}"],
                                 env=sandbox._docker_env(), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise PreflightError(504, "Local Docker did not respond in time.") from None
     except OSError:
@@ -167,12 +174,14 @@ def _check_daemon():
         raise PreflightError(424, "Local Docker is unavailable. Start the local sandbox engine.")
 
 
-def _check_image(scope):
+def _check_image(scope, timeout=5, *, verify_daemon_on_fail=False, deadline=None):
     try:
-        image = sandbox.local_image()
+        image = sandbox.local_image(timeout=timeout)
     except sandbox.ScopeTimeout:
         raise PreflightError(504, "The local sandbox image check timed out.") from None
     except sandbox.ScopeUnavailable:
+        if verify_daemon_on_fail:
+            _check_daemon(timeout=_remaining(deadline, 5) if deadline is not None else timeout)
         raise PreflightError(424, "The approved local sandbox image is unavailable.") from None
     if image != scope["image_id"]:
         raise PreflightError(409, "The local sandbox image changed. Review and approve a new scope.")
@@ -205,12 +214,18 @@ def preflight(checkout, scope, key):
         def checkpoint():
             _check_deadline(deadline)
 
-        _check_daemon()
-        _check_image(scope)
+        # Fail fast if Docker CLI/socket is missing without spawning `docker version`.
+        if not sandbox.docker_base():
+            raise PreflightError(424, "Local Docker is unavailable. Start the local sandbox engine.")
+        # Check the image directly on the happy path; only probe daemon version
+        # on failure to distinguish a missing daemon from a missing image.
+        _check_image(scope, timeout=_remaining(deadline, 5), verify_daemon_on_fail=True, deadline=deadline)
         baseline, files = _approved_snapshot(checkout, scope, key)
-        checkpoint()
+        provider_timeout = _remaining(deadline, 10)
+        if provider_timeout < 1:
+            raise PreflightError(504, "Coding readiness check timed out. Try checking again.")
         coding = scope["coding"]
-        provider = _provider(coding, key, checkpoint, min(PREFLIGHT_SECONDS, 10))
+        provider = _provider(coding, key, checkpoint, provider_timeout)
         first = _completion_body(provider, _history(coding))
         try:
             tokens, context = provider.count(first)
@@ -224,7 +239,7 @@ def preflight(checkout, scope, key):
             raise PreflightError(424, str(exc)) from None
         # The tag could move while the provider counts. Launch still uses
         # the immutable image ID and the already validated snapshot bytes.
-        _check_image(scope)
+        _check_image(scope, timeout=_remaining(deadline, 5))
         checkpoint()
         return PreparedRun(baseline, files, first, tokens, context, deadline)
     finally:

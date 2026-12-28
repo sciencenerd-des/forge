@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, ForeignKey, String, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 
 from . import coding_goal as coding
 from . import strata_review as strata
@@ -253,7 +253,11 @@ def require_session(db: Session, session_id: UUID) -> InboxSession:
 
 
 def require_task(db: Session, session_id: UUID, task_id: UUID) -> InboxTask:
-    row = db.get(InboxTask, str(task_id))
+    row = db.scalar(
+        select(InboxTask)
+        .options(selectinload(InboxTask.sandbox_job))
+        .where(InboxTask.id == str(task_id))
+    )
     if row is None or row.session_id != str(session_id):
         raise HTTPException(404, "Task not found in session")
     return row
@@ -290,8 +294,12 @@ def create_session(body: SessionInput, db: Session = Depends(db_session)) -> dic
 @router.get("/sessions/{session_id}/tasks", response_model=list[TaskOut], response_model_exclude_unset=True)
 def tasks(session_id: UUID, db: Session = Depends(db_session)) -> list[dict]:
     require_session(db, session_id)
-    rows = db.scalars(select(InboxTask).where(InboxTask.session_id == str(session_id))
-                      .order_by(InboxTask.created_at.desc(), InboxTask.id))
+    rows = db.scalars(
+        select(InboxTask)
+        .options(selectinload(InboxTask.sandbox_job))
+        .where(InboxTask.session_id == str(session_id))
+        .order_by(InboxTask.created_at.desc(), InboxTask.id)
+    )
     return [task_public(row) for row in rows]
 
 
@@ -315,13 +323,16 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
         raise HTTPException(422, "Model options require a coding task")
     existing = db.get(InboxTask, key)
     if existing is None:
-        checkout = checkout_for(session.project_id)
+        sid, project_id, title = session.id, session.project_id, session.title
+        # Close the read transaction before running git/docker scope preparation.
+        db.rollback()
+        checkout = checkout_for(project_id)
         scope = None
         created = now()
         expires = (datetime.fromisoformat(created) + timedelta(hours=24)).isoformat(timespec="microseconds")
         try:
             if body.action in CODING_ACTIONS:
-                options = dict(goal_id=session.id, run_id=key, goal=session.title, model=body.model,
+                options = dict(goal_id=sid, run_id=key, goal=title, model=body.model,
                                target=body.target, expires_at=expires)
                 scope = (strata.prepare(checkout, endpoint_url=address, **options)
                          if body.action == strata.ACTION else
@@ -330,9 +341,9 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
                 scope = prepare_scope(checkout)
         except ScopeUnavailable as exc:
             raise HTTPException(409, str(exc)) from None
-        row = InboxTask(id=key, session_id=session.id, project_id=session.project_id,
+        row = InboxTask(id=key, session_id=sid, project_id=project_id,
                         checkout=checkout, action=body.action,
-                        digest=digest_for(key, session.id, session.project_id, checkout, body.action, scope),
+                        digest=digest_for(key, sid, project_id, checkout, body.action, scope),
                         state="pending", created_at=created,
                         expires_at=expires)
         if scope is not None:
@@ -357,11 +368,15 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
 
 def check_scope(row: InboxTask, digest: str) -> None:
     scope = row.sandbox_job.scope if row.sandbox_job else None
+    meta = scope.get("coding") if isinstance(scope, dict) else None
+    is_coding = row.action in CODING_ACTIONS
+    is_strata = row.action == strata.ACTION
     if (row.action not in {ACTION, TEST_ACTION, *CODING_ACTIONS} or (row.action != ACTION) != (scope is not None)
-            or (row.action in CODING_ACTIONS) != bool(scope and scope.get("coding"))
-            or (row.action == coding.ACTION and (
-                scope["coding"]["run_id"] != row.id or scope["coding"]["goal_id"] != row.session_id
-                or scope["coding"]["expires_at"] != row.expires_at))
+            or is_coding != isinstance(meta, dict)
+            or (is_coding and (
+                meta.get("run_id") != row.id or meta.get("goal_id") != row.session_id
+                or meta.get("expires_at") != row.expires_at
+                or is_strata != (meta.get("provider") == "strata" and scope.get("image_id") is None)))
             or row.digest != digest or row.digest != digest_for(
                 row.id, row.session_id, row.project_id, row.checkout, row.action, scope)):
         raise HTTPException(409, "Action scope does not match")
@@ -547,8 +562,13 @@ def _launch(session_id, task_id, body, db, key):
     if prepared is not None:
         # If waiting for the database delayed this CAS, roll it back before
         # persisting the claim. No generation has been submitted yet.
-        _check_preflight_deadline(prepared)
+        try:
+            _check_preflight_deadline(prepared)
+        except Exception:
+            db.rollback()
+            raise
         if row.expires_at <= now():
+            db.rollback()
             raise HTTPException(409, "Approval expired. Review and approve a new scope.")
     if row.action != ACTION:
         return execute_sandbox_claim(db, row, stamp, key, prepared)

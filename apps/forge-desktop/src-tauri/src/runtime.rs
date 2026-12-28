@@ -161,8 +161,7 @@ impl Runtime {
     fn start_child(&mut self) -> Result<(), &'static str> {
         self.acquire_workspace()?;
         let config_path = self.config_path();
-        let config_file = File::open(&config_path)
-            .map_err(|_| "Add a trusted Forge Python installation to runtime.json.")?;
+        let config_file = open_config_file(&config_path)?;
         validate_config_file(&config_path, &config_file)?;
         let config: Config = serde_json::from_reader(config_file.take(65537))
             .map_err(|_| "runtime.json has an invalid format.")?;
@@ -177,13 +176,11 @@ impl Runtime {
         private_directory(&state)?;
         let database_path = state.join("control.db");
         refuse_link(&database_path)?;
-        let database_url = format!("sqlite:///{}", database_path.display());
         let mut command = Command::new(config.python);
         command.args(["-I", "-B", "-m", "forge_pge.control_plane.desktop"])
             .env_clear()
             .env("FORGE_HOME", &state)
-            .env("FORGE_CONTROL_DATABASE_URL", &database_url)
-            .env("DATABASE_URL", &database_url)
+            .env("FORGE_DESKTOP_DATABASE_PATH", &database_path)
             .env("FORGE_CONTROL_TOKEN", token.as_str())
             .env("FORGE_DESKTOP_CONFIG", &config_path)
             .env("FORGE_DESKTOP_READY", &ready_file)
@@ -266,6 +263,26 @@ fn private_directory(path: &Path) -> Result<(), &'static str> {
             .map_err(|_| "Cannot secure the desktop data directory.")?;
     }
     Ok(())
+}
+
+fn open_config_file(path: &Path) -> Result<File, &'static str> {
+    refuse_link(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Reject symlinks and avoid blocking on FIFOs/devices before fstat.
+        #[cfg(target_os = "macos")]
+        const NOFOLLOW_NONBLOCK: i32 = 0x0100 | 0x0004;
+        #[cfg(target_os = "linux")]
+        const NOFOLLOW_NONBLOCK: i32 = 0o400000 | 0o4000;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        options.custom_flags(NOFOLLOW_NONBLOCK);
+    }
+    options
+        .open(path)
+        .map_err(|_| "Add a trusted Forge Python installation to runtime.json.")
 }
 
 fn validate_config_file(path: &Path, file: &File) -> Result<(), &'static str> {

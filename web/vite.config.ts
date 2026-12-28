@@ -7,6 +7,16 @@ import tailwindcss from '@tailwindcss/vite'
 
 const controlUrl = process.env.FORGE_CONTROL_URL ?? 'http://127.0.0.1:8787'
 const localHost = /^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$/
+let isLocalControlTarget = false
+try {
+  const target = new URL(controlUrl)
+  isLocalControlTarget = ['http:', 'https:'].includes(target.protocol)
+    && localHost.test(target.host)
+    && !target.username && !target.password
+    && target.pathname === '/' && !target.search && !target.hash
+} catch {
+  isLocalControlTarget = false
+}
 
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 const codingKeyRoute = new RegExp('^/api/inbox/sessions/' + uuid + '/tasks/' + uuid + '/(?:code|preflight)$')
@@ -34,27 +44,21 @@ export default defineConfig({
           const rawPath = req.url.split('?')[0]
           const ambiguous = rawPath.includes('%') || rawPath.includes('\\') || rawPath.includes('//')
             || rawPath.split('/').some(part => part === '.' || part === '..')
-          if (rawPath.startsWith('/api/inbox/') || ambiguous) {
-            const target = new URL(controlUrl)
-            if (!['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
-              || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
-              res.writeHead(403).end()
-              return
-            }
+          if ((rawPath === '/api/inbox' || rawPath.startsWith('/api/inbox/') || ambiguous) && !isLocalControlTarget) {
+            res.writeHead(403).end()
+            return
           }
         }
         const unsloth = req.headersDistinct['x-forge-unsloth'] ?? []
         const strata = req.headersDistinct['x-forge-strata'] ?? []
         if (!unsloth.length && !strata.length) return next()
         const host = req.headers.host ?? ''
-        const target = new URL(controlUrl)
         const keyRoute = codingKeyRoute.test(req.url ?? '')
           || (unsloth.length === 1 && req.url === '/api/repo-watch/local-model')
         if (!keyRoute || unsloth.length + strata.length !== 1 || req.method !== 'POST'
           || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
           || !localHost.test(host) || !['http://'+host, 'https://'+host].includes(req.headers.origin ?? '')
-          || !['http:', 'https:'].includes(target.protocol) || !localHost.test(target.host)
-          || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+          || !isLocalControlTarget) {
           res.writeHead(403).end()
           return
         }

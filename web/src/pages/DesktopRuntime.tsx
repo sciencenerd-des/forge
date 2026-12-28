@@ -1,10 +1,16 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { desktopStart, desktopStatus, desktopStop } from '../lib/desktop'
 import { describeError, useFeed } from '../lib/workspace'
 import { Alert, Status } from '../ui'
 
 export default function DesktopRuntime() {
-  const feed = useFeed(desktopStatus, 1500)
+  const [pollMs, setPollMs] = useState(1500)
+  const readStatus = useCallback(async () => {
+    const next = await desktopStatus()
+    setPollMs(next.state === 'starting' ? 1500 : 5000)
+    return next
+  }, [])
+  const feed = useFeed(readStatus, pollMs)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const status = feed.data
