@@ -200,9 +200,12 @@ def compare_archives(baseline: bytes, candidate: bytes, scope: dict, container_i
     Future callers must obtain candidate bytes from their exact fresh sandbox
     and independently bind approval/claims. Never pass this output to patch/apply.
     """
-    if (not isinstance(baseline, bytes) or not isinstance(candidate, bytes)
-            or len(baseline) > MAX_ARCHIVE or len(candidate) > MAX_ARCHIVE
-            or _sha(baseline) != scope.get("archive_sha256") or len(baseline) != scope.get("archive_bytes")
+    if not isinstance(baseline, bytes) or not isinstance(candidate, bytes):
+        raise ReviewBlocked("Baseline or candidate identity mismatch")
+    if len(baseline) > MAX_ARCHIVE or len(candidate) > MAX_ARCHIVE:
+        raise ReviewBlocked("Baseline or candidate identity mismatch")
+    baseline_sha = _sha(baseline)
+    if (baseline_sha != scope.get("archive_sha256") or len(baseline) != scope.get("archive_bytes")
             or not sandbox.IMAGE_ID.fullmatch(str(scope.get("image_id", "")))
             or not CONTAINER_ID.fullmatch(container_id)):
         raise ReviewBlocked("Baseline or candidate identity mismatch")
@@ -212,17 +215,21 @@ def compare_archives(baseline: bytes, candidate: bytes, scope: dict, container_i
 
 def compare_static_archives(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, Any]:
     """Review one in-memory edit without asserting any container or test evidence."""
-    if (_sha(baseline) != scope["archive_sha256"] or len(baseline) != scope["archive_bytes"]
+    baseline_sha = _sha(baseline)
+    if (baseline_sha != scope["archive_sha256"] or len(baseline) != scope["archive_bytes"]
             or scope["image_id"] is not None):
         raise ReviewBlocked("Baseline identity mismatch")
-    result = _compare_text(baseline, candidate, scope)
+    result = _compare_text(baseline, candidate, scope, baseline_sha=baseline_sha)
     if ([change["path"] for change in result["changes"]] != [scope["coding"]["target"]]
             or result["patch_bytes"] > scope["limits"]["patch_bytes"]):
         raise ReviewBlocked("The candidate exceeds the approved edit scope")
     return {**result, "provenance": "static_in_memory_review", "execution": "not_run"}
 
 
-def _compare_text(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, Any]:
+def _compare_text(baseline: bytes, candidate: bytes, scope: dict,
+                  *, baseline_sha: str | None = None) -> dict[str, Any]:
+    if baseline_sha is None:
+        baseline_sha = _sha(baseline)
     old, new = _files(baseline), _files(candidate)
     paths = sorted(set(old) | set(new))
     changed = [name for name in paths if old.get(name) != new.get(name)]
@@ -237,6 +244,7 @@ def _compare_text(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, A
 
     patch_bytes = patch_lines = 0
     patch = []
+    patch_hasher = hashlib.sha256()
     changes = []
     for name in changed:
         before, old_mode = old.get(name, (b"", None))
@@ -250,10 +258,12 @@ def _compare_text(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, A
             tofile="b/" + name if name in new else "/dev/null", lineterm="\n"):
             if not line.endswith("\n"):
                 line += "\n\\ No newline at end of file\n"
-            patch_bytes += len(line.encode("utf-8"))
+            encoded = line.encode("utf-8")
+            patch_bytes += len(encoded)
             patch_lines += line.count("\n")
             if patch_bytes > MAX_PATCH_BYTES or patch_lines > MAX_PATCH_LINES:
                 raise ReviewBlocked("Review patch exceeds output limit")
+            patch_hasher.update(encoded)
             patch.append(line)
         changes.append({"path": name, "status": "added" if name not in old else "deleted" if name not in new else "modified",
                         "before_sha256": _sha(before) if name in old else None,
@@ -262,8 +272,8 @@ def _compare_text(baseline: bytes, candidate: bytes, scope: dict) -> dict[str, A
     text = "".join(patch)
     return {"status": "review_only", "scope_digest": digest(scope),
             "run_id": scope.get("run_id"), "commit": scope.get("commit"),
-            "baseline_sha256": _sha(baseline), "candidate_sha256": _sha(candidate),
-            "patch_sha256": _sha(text.encode("utf-8")), "patch_bytes": patch_bytes,
+            "baseline_sha256": baseline_sha, "candidate_sha256": _sha(candidate),
+            "patch_sha256": patch_hasher.hexdigest(), "patch_bytes": patch_bytes,
             "patch_lines": patch_lines, "changes": changes, "patch": text,
             "applied": False}
 
@@ -366,13 +376,16 @@ def run_text_review(scope: dict, approved_digest: str, replacement: bytes) -> di
         return {"status": "blocked", "reason": reason, "cleanup": cleanup, "applied": False}
 
     try:
-        if not isinstance(approved_digest, str) or not hmac.compare_digest(approved_digest, digest(scope)):
+        if (not isinstance(approved_digest, str) or not approved_digest.isascii()
+                or not hmac.compare_digest(approved_digest, digest(scope))):
             return blocked("Review approval digest mismatch")
         expected, baseline = _prepare(scope["checkout"], scope["commit"], scope["path"],
                                       replacement, scope["run_id"])
         if expected != scope:
             return blocked("Approved review scope changed")
-    except (ReviewBlocked, sandbox.ScopeUnavailable, OSError, KeyError, TypeError, ValueError):
+    except (ReviewBlocked, sandbox.ScopeUnavailable) as exc:
+        return blocked(str(exc))
+    except (OSError, KeyError, TypeError, ValueError):
         return blocked("Approved review inputs are unavailable")
     base = sandbox.docker_base()
     if not base:
@@ -407,7 +420,9 @@ def run_text_review(scope: dict, approved_digest: str, replacement: bytes) -> di
                     raise ReviewBlocked("Candidate contains unapproved changes")
                 result["provenance"] = "fresh_local_container_observed"
                 result["isolation_config_verified"] = True
-    except (ReviewBlocked, sandbox.ScopeUnavailable, OSError, subprocess.TimeoutExpired):
+    except (ReviewBlocked, sandbox.ScopeUnavailable) as exc:
+        result = blocked(str(exc))
+    except (OSError, subprocess.TimeoutExpired):
         result = blocked("Bounded candidate review did not complete")
     if container_id is None or not _cleanup(base, name, scope, approved_digest, container_id):
         return blocked("Review container cleanup unconfirmed", "unconfirmed")
@@ -451,7 +466,7 @@ except SyntaxError as _syntax:
     print("FORGE_CODING_SYNTAX_ERROR=" + str(_syntax.lineno or 0) + ":" + str(_syntax.offset or 0),
           flush=True)
     raise SystemExit({CANDIDATE_SYNTAX_EXIT})
-except (OSError, ValueError, KeyError, tarfile.TarError):
+except (OSError, ValueError, KeyError, tarfile.TarError, RecursionError, MemoryError):
     raise SystemExit(90)
 sys.stdin = io.TextIOWrapper(io.BytesIO(_archive))
 """
@@ -473,16 +488,22 @@ def run_review_tests(scope, candidate, checkpoint):
     created = subprocess.run(args, env=sandbox._docker_env(), stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=10)
     identity = created.stdout.strip()
-    if (created.returncode or not CONTAINER_ID.fullmatch(identity)
-            or _observe(base, name, scope, fingerprint) != identity):
+    if created.returncode or not CONTAINER_ID.fullmatch(identity):
         raise ReviewBlocked("Fresh candidate test container identity unconfirmed")
+    active_error: BaseException | None = None
     try:
+        if _observe(base, name, scope, fingerprint) != identity:
+            raise ReviewBlocked("Fresh candidate test container identity unconfirmed")
         if not _isolation_verified(base, identity):
             raise ReviewBlocked("Candidate test container isolation unconfirmed")
         checkpoint()
         exit_code, output = sandbox._bounded_container(
             [*base, "start", "-a", "-i", identity], payload, checkpoint=checkpoint)
         return exit_code, output, identity
+    except BaseException as exc:
+        active_error = exc
+        raise
     finally:
-        if not _cleanup(base, name, scope, fingerprint, identity):
+        cleaned = _cleanup(base, name, scope, fingerprint, identity)
+        if not cleaned and active_error is None:
             raise ReviewBlocked("Candidate test container cleanup unconfirmed")

@@ -7,6 +7,7 @@ import LocalModel from './LocalModel'
 
 const history = () => api.listWatchReceipts()
 const schedules = () => api.listWatchSchedules()
+const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 export default function RepoWatch({
   projects,
@@ -30,7 +31,7 @@ export default function RepoWatch({
   const { busy, error, perform } = useOperation()
   const plan = plans.data?.find((p) => p.project_id === project)
   const time = draft?.time ?? plan?.local_time ?? '09:00'
-  const zone = draft?.zone ?? plan?.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+  const zone = draft?.zone ?? plan?.zone ?? defaultZone
   const checkout = projects.find((p) => p.id === project)?.repo_path
   function run() {
     const id = pending || crypto.randomUUID()
