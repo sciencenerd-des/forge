@@ -31,3 +31,18 @@ def test_runtime_profile_rejects_mixed_lean_environment(monkeypatch, packages, a
             "version": packages.get("forge-pge-desktop-runtime") or packages.get("forge-pge"),
             "orjson_available": available,
         }
+
+
+def test_runtime_profile_treats_blocked_orjson_as_unavailable(monkeypatch):
+    def installed(name):
+        if name == "forge-pge-desktop-runtime":
+            return "0.1.0"
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(desktop, "version", installed)
+    monkeypatch.setitem(desktop.sys.modules, "orjson", None)
+    assert desktop.runtime_profile() == {
+        "kind": "desktop-only",
+        "version": "0.1.0",
+        "orjson_available": False,
+    }

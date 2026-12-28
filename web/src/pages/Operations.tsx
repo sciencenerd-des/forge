@@ -416,11 +416,19 @@ export function Config({
         <section className="panel stack" aria-label="Desktop runtime dependency profile">
           <h2>Desktop runtime profile</h2>
           <Facts rows={{
-            Profile: c.runtime_profile.kind === 'desktop-only' ? 'Desktop only' : 'Full Forge or source checkout',
+            Profile: c.runtime_profile.kind === 'desktop-only'
+              ? 'Desktop only'
+              : c.runtime_profile.kind === 'full-or-source'
+                ? 'Full Forge or source checkout'
+                : 'Unknown profile',
             Version: c.runtime_profile.version ?? 'Unpackaged source',
             orjson: c.runtime_profile.orjson_available ? 'Importable (not isolated)' : 'Not importable',
           }} />
-          <Alert>{c.runtime_profile.orjson_available && 'This environment does not exclude orjson. Use the isolated desktop-only runtime for local reviews.'}</Alert>
+          <Alert>{(c.runtime_profile.orjson_available || c.runtime_profile.kind !== 'desktop-only') && (
+            c.runtime_profile.orjson_available
+              ? 'This environment does not exclude orjson. Use the isolated desktop-only runtime for local reviews.'
+              : 'This environment is not the isolated desktop-only runtime. Use the isolated desktop-only runtime for local reviews.'
+          )}</Alert>
         </section>
       )}
       {c && (

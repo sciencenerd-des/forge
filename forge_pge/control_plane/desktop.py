@@ -29,7 +29,13 @@ def runtime_profile() -> dict:
 
     lean = installed("forge-pge-desktop-runtime")
     full = installed("forge-pge")
-    available = "orjson" in sys.modules or importlib.util.find_spec("orjson") is not None
+    if sys.modules.get("orjson") is not None:
+        available = True
+    else:
+        try:
+            available = importlib.util.find_spec("orjson") is not None
+        except ValueError:
+            available = False
     if lean and (full or available):
         raise RuntimeError("Desktop-only runtime requires a clean environment without the full Forge package or orjson.")
     return {

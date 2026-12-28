@@ -41,6 +41,8 @@ def metadata(root: Path) -> str:
 
 def build(root: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
+    for stale in output.glob("forge_pge_desktop_runtime-*.whl"):
+        stale.unlink()
     tracked = subprocess.check_output(
         ["git", "-C", str(root), "ls-files", "-z", "--", "forge_pge", "LICENSE"]
     ).decode().split("\0")
