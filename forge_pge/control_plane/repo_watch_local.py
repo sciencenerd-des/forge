@@ -17,6 +17,7 @@ from .repo_watch_store import WatchReceipt
 
 BASE = "http://127.0.0.1:8888/v1/"
 CHECKS = {"head": "Resolve HEAD commit", "tree": "Read pinned root tree"}
+_LABEL_TO_ALIAS = {label: alias for alias, label in CHECKS.items()}
 MUSE = "unsloth/Muse-Glimmer-1.5-30B-GGUF"
 
 
@@ -94,10 +95,10 @@ def receipt_facts(identifier):
         data = row.public()
     checks = {}
     for check in data["checks"]:
-        for alias, label in CHECKS.items():
-            code = check.get("exit_code")
-            if check.get("name") == label and type(code) is int and -255 <= code <= 255:
-                checks[alias] = code
+        alias = _LABEL_TO_ALIAS.get(check.get("name"))
+        code = check.get("exit_code")
+        if alias is not None and type(code) is int and -255 <= code <= 255:
+            checks[alias] = code
     if not checks or data["status"] not in ("passed", "failed", "blocked"):
         raise Blocked("No completed Git check to highlight.")
     return {"status": data["status"], "checks": checks}

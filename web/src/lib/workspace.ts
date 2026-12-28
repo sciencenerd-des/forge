@@ -16,8 +16,8 @@ export function newRequestId() {
   const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
-export const date = (stamp: string) =>
-  new Date(stamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+const dateFormatter = new Intl.DateTimeFormat([], { dateStyle: 'medium', timeStyle: 'short' })
+export const date = (stamp: string) => dateFormatter.format(new Date(stamp))
 export const taskName = (task: InboxTask) =>
   task.action === gitAction
     ? 'Git check'
@@ -70,6 +70,10 @@ export interface Feed<T> {
 export function useFeed<T>(read: () => Promise<T>, interval = 0): Feed<T> {
   const [state, setState] = useState<{ data?: T; error?: string }>({})
   const sequence = useRef(0)
+  const intervalRef = useRef(interval)
+  intervalRef.current = interval
+  const hasLoaded = useRef(false)
+  const rescheduleRef = useRef<((delay: number) => void) | null>(null)
   const refresh = useCallback(async () => {
     const id = ++sequence.current
     try {
@@ -83,19 +87,42 @@ export function useFeed<T>(read: () => Promise<T>, interval = 0): Feed<T> {
     const invalidate = () => {
       sequence.current += 1
     }
-    let timer: number
+    let timer: number | undefined
     let active = true
-    const poll = async () => {
-      await refresh()
-      if (active && interval) timer = window.setTimeout(poll, interval)
+    const schedule = (delay: number) => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      if (!active || document.hidden) return
+      timer = window.setTimeout(poll, delay)
     }
-    timer = window.setTimeout(poll, 0)
+    rescheduleRef.current = schedule
+    const poll = async () => {
+      if (!active || document.hidden) return
+      await refresh()
+      hasLoaded.current = true
+      if (active && intervalRef.current) schedule(intervalRef.current)
+    }
+    const onVisibility = () => {
+      if (!document.hidden && active) {
+        schedule(0)
+      } else if (timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    schedule(hasLoaded.current && intervalRef.current ? intervalRef.current : 0)
     return () => {
       active = false
+      rescheduleRef.current = null
       invalidate()
-      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [refresh, interval])
+  }, [refresh])
+  useEffect(() => {
+    if (!hasLoaded.current || document.hidden || !rescheduleRef.current) return
+    if (interval) rescheduleRef.current(interval)
+  }, [interval])
   return { ...state, refresh }
 }
 

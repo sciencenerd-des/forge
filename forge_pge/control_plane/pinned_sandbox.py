@@ -113,7 +113,8 @@ def _validate_archive(content: bytes) -> None:
         raise ScopeUnavailable("Pinned archive is unreadable") from None
 
 
-def archive_commit(checkout: str, commit: str, *, target: str | None = None) -> bytes:
+def archive_commit(checkout: str, commit: str, *, target: str | None = None,
+                   max_bytes: int = MAX_ARCHIVE) -> bytes:
     if target is not None and (not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", target)
                                or any(part in {".", "..", ".git"} for part in target.lower().split("/"))):
         raise ScopeUnavailable("Unsupported pinned archive path")
@@ -143,7 +144,7 @@ def archive_commit(checkout: str, commit: str, *, target: str | None = None) -> 
                 if not chunk:
                     break
                 chunks.extend(chunk)
-                if len(chunks) > MAX_ARCHIVE:
+                if len(chunks) > max_bytes:
                     raise ScopeUnavailable("Pinned archive exceeds the size limit")
         if process.wait(timeout=max(0.1, end - time.monotonic())) != 0:
             raise ScopeUnavailable("Pinned commit archive unavailable")
@@ -170,14 +171,14 @@ def _docker_env() -> dict[str, str]:
     return {"PATH": os.defpath, "LC_ALL": "C", "HOME": "/nonexistent"}
 
 
-def local_image() -> str:
+def local_image(timeout: float = 5) -> str:
     base = docker_base()
     if base is None:
         raise ScopeUnavailable("Local Docker and the prebuilt Forge sandbox image are required")
     try:
         response = subprocess.run([*base, "image", "inspect", "--format={{.Id}}", IMAGE_TAG],
                                   env=_docker_env(), stdin=subprocess.DEVNULL, capture_output=True,
-                                  text=True, timeout=5, check=False)
+                                  text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         raise ScopeTimeout("Local Docker sandbox image check timed out") from None
     except OSError:
@@ -189,13 +190,14 @@ def local_image() -> str:
 
 
 def prepare_scope(checkout: str) -> dict[str, Any]:
+    image_id = local_image()
     git = check_checkout(checkout)
     commit = git.get("commit")
     if git["status"] != "passed" or not isinstance(commit, str):
         raise ScopeUnavailable("Registered checkout has no readable pinned commit")
     archive = archive_commit(checkout, commit)
     return {"commit": commit, "archive_sha256": hashlib.sha256(archive).hexdigest(),
-            "archive_bytes": len(archive), "image_id": local_image(), "command": COMMAND, "runner_sha256": RUNNER_SHA256,
+            "archive_bytes": len(archive), "image_id": image_id, "command": COMMAND, "runner_sha256": RUNNER_SHA256,
             "limits": dict(LIMITS)}
 
 
@@ -244,6 +246,7 @@ def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 1
                                stderr=subprocess.DEVNULL, env=_docker_env())
     assert process.stdin is not None and process.stdout is not None
     result = bytearray()
+    view = memoryview(archive)
     sent = 0
     end = time.monotonic() + 42
     try:
@@ -261,12 +264,12 @@ def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 1
                 for key, mask in selector.select(min(left, 0.25) if checkpoint else left):
                     if mask & selectors.EVENT_WRITE:
                         try:
-                            sent += os.write(key.fd, archive[sent:sent + 65536])
+                            sent += os.write(key.fd, view[sent:sent + 65536])
                         except BrokenPipeError:
-                            sent = len(archive)
+                            sent = len(view)
                         except BlockingIOError:
                             continue
-                        if sent == len(archive):
+                        if sent == len(view):
                             selector.unregister(key.fileobj)
                             key.fileobj.close()
                     else:
@@ -292,7 +295,10 @@ def _bounded_container(args: list[str], archive: bytes, *, output_limit: int = 1
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
         process.stdin.close()
         process.stdout.close()
 

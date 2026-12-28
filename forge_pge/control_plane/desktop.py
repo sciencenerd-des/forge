@@ -19,7 +19,7 @@ from starlette.routing import compile_path
 
 class Project(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     name: str = Field(min_length=1, max_length=120)
     checkout: str = Field(min_length=1, max_length=4096)
 
@@ -118,14 +118,34 @@ def application(config, listener, ready_path):
     return app
 
 
+def _read_config_bytes(path: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        import stat
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+            raise SystemExit("Use an ordinary runtime.json within the size limit.")
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            raw = file.read(65537)
+        if len(raw) > 65536:
+            raise SystemExit("Desktop runtime configuration is too large.")
+        return raw
+    finally:
+        os.close(fd)
+
+
 def main():
     os.umask(0o077)
     if not re.fullmatch(r"[a-f0-9]{64}", os.environ.get("FORGE_CONTROL_TOKEN", "")):
         raise SystemExit("Desktop runtime requires a fresh host credential.")
-    with Path(os.environ["FORGE_DESKTOP_CONFIG"]).open("rb") as file:
-        raw = file.read(65537)
-    if len(raw) > 65536:
-        raise SystemExit("Desktop runtime configuration is too large.")
+    db_path = os.environ.get("FORGE_DESKTOP_DATABASE_PATH")
+    if db_path:
+        from sqlalchemy.engine import URL
+        encoded = URL.create("sqlite", database=db_path).render_as_string(hide_password=False)
+        os.environ["FORGE_CONTROL_DATABASE_URL"] = encoded
+        os.environ["DATABASE_URL"] = encoded
+    raw = _read_config_bytes(os.environ["FORGE_DESKTOP_CONFIG"])
     config = DesktopConfig.model_validate_json(raw)
     ready = Path(os.environ["FORGE_DESKTOP_READY"])
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

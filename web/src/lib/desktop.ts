@@ -58,8 +58,10 @@ export async function desktopRequest<T>(path: string, init: RequestInit = {}, pr
     throw new Error(typeof error === 'string' ? error : 'Desktop control plane unavailable.', { cause: error })
   }
   if (reply.status >= 400) {
-    const detail = reply.body.detail
-    throw new Error(typeof detail === 'string' ? detail.slice(0, 500) : 'Local runtime rejected the request.')
+    const body = reply.body && typeof reply.body === 'object' ? reply.body : {}
+    const detail = (body as { detail?: unknown }).detail
+    const message = typeof detail === 'string' && detail ? detail.slice(0, 500) : 'Local runtime rejected the request.'
+    throw new Error(`${message} (HTTP ${reply.status})`)
   }
   return reply.body
 }
