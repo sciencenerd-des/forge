@@ -251,6 +251,9 @@ def main():
             verify_protected(service)
             wait(lambda: contains(root, "inbox_sessions", "Native smoke confirmed reload after first-run recovery"),
                  "Strata review and rendered receipt after native WebView recovery and reload", timeout=120)
+            assert not contains(root, "inbox_sessions", "Native smoke confirmed relaunch"), (
+                "Relaunch checkpoint appeared before the original application stopped"
+            )
             records = rows(root, "inbox_tasks")
             assert len(records) == 1 and "review_ready" in str(records) and "not_run" in str(records)
             assert KEY not in str(records) and len(model["generate"]) == 2
@@ -260,12 +263,15 @@ def main():
         finally:
             shutdown(app, service)
 
+        first_pid = service["pid"]
         app = launch(args.smoke)
         service = None
         try:
             service = wait(lambda: ready(root), "owned runtime after app relaunch")
+            assert service["pid"] != first_pid, "Relaunch reused the original owned runtime"
             wait(lambda: contains(root, "inbox_sessions", "Native smoke confirmed relaunch"),
                  "saved receipt after native relaunch", timeout=55)
+            assert len(rows(root, "inbox_tasks")) == 1, "Relaunch created another review task"
             assert len(model["generate"]) == 2
             print("Native relaunch rendered the persisted receipt without repeating inference.")
         finally:
