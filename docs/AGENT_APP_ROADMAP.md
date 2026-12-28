@@ -532,7 +532,7 @@ A one-shot approved launch reads the sole pinned file deterministically during
 preflight and sends the exact full counted prompt for one edit generation. It
 does not ask the model to request the already-approved read. The new prompt
 and contract invalidate older unspent scopes; existing receipts are retained.
-The approved generation has a bounded 180-second request timeout and a
+The approved generation has a bounded 240-second request timeout and a
 330-second claim deadline. The read, edit, compilation and diff constraints
 are unchanged; failed stages report fixed diagnostic labels without raw output.
 Forge compiles the proposed text and compares it in memory. No

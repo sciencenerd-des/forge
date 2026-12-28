@@ -355,9 +355,9 @@ def test_strata_generation_timeout_is_actionable_and_does_not_repeat(review_proj
     assert result["receipt"]["status"] == "blocked"
     assert "generation timed out" in result["receipt"]["reason"]
     assert "synthetic private response" not in str(result)
-    assert calls == [(180, 256)]
+    assert calls == [(240, 256)]
     assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == result
-    assert calls == [(180, 256)]
+    assert calls == [(240, 256)]
 
 
 def test_strata_review_cancel_prevents_patch_publication(review_project, wire):
