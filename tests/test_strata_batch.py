@@ -52,7 +52,7 @@ def project(setup_inbox):
 
 @pytest.fixture
 def provider():
-    state = {"requests": [], "counts": [], "generations": [], "reply": {"edits": EDIT}, "mode": "", "entered": Event(), "release": Event()}
+    state = {"requests": [], "counts": [], "generations": [], "reply": {"edits": EDIT}, "files": FILES, "mode": "", "entered": Event(), "release": Event()}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -87,7 +87,7 @@ def provider():
             body = json.loads(raw)
             assert body["model"] == MODEL and body["tool_choice"] == "none" and not body["strata_mcp"]
             assert "tools" not in body and body["chat_template_kwargs"]["enable_thinking"] is False
-            assert json.loads(body["messages"][1]["content"])["approved_files"] == FILES
+            assert json.loads(body["messages"][1]["content"])["approved_files"] == state["files"]
             count = 8193 if state["mode"] == "budget" else 256
             if self.path == "/tokenize":
                 state["counts"].append(body)

@@ -227,3 +227,39 @@ model-key request occurs, and the receipt persists on reload/replay. The
 existing Rust operation whitelist is regression-tested for keyless create,
 run, cancel and recover. Native macOS UI smoke is distinct from these tests;
 a successful browser or installed backend test alone is not native validation.
+
+### Public development corpus (first six cases)
+
+The reusable evaluator catalogue in `evals/desktop_coding_cases.py` defines six
+synthetic micro-projects: integer money, range boundaries, Unicode/order,
+pagination, retry policy (three modules), and CSV/nullable aggregation.
+Each specifies a plain-text goal, exact buggy sources and a separate deterministic
+pytest contract. None uses real user data. Reference repairs live only in
+regression tests, not in the case label or model prompt. Tests check that the
+original fails, the handwritten control passes, and reverting **each** changed
+module alone fails. Those local tests run only the checked-in synthetic pure
+logic. The hosted real-Docker tests exercise the actual separately approved
+batch review and candidate verification with those same reference repairs
+returned by a scripted Strata endpoint; they are not an inference benchmark.
+
+Run the local contract and report tests with
+`pytest -q tests/test_desktop_coding_cases.py`. On a trusted host with the
+existing prebuilt Forge sandbox, explicitly set `FORGE_REAL_DOCKER_TESTS=1` and
+run `pytest -q -s tests/test_desktop_coding_cases.py -k real_docker_corpus`.
+No external model or API key is required. The real-Docker cases emit one JSON
+row per completed case with schema_version, case_id, case_sha256, corpus,
+inference provenance, status, elapsed_ms, receipt_sha256 and
+real_model_acceptance_eligible. Status distinguishes not_run, blocked,
+no_tests, failed, and passed (only a discriminating baseline failure followed
+by an isolated, cleaned-up passing candidate). A passing baseline is not
+evidence of a successful repair. The classifier consumes trusted workflow
+receipts; it cannot authenticate a caller-supplied JSON file or prove a
+candidate cannot game tests. Timing here includes the workflow and scripted
+provider, not Qwen model latency. No model token or cost figures are inferred.
+
+These six public development cases are **not held-out cases** and cannot count
+towards the 30-task/80% real-model acceptance gate. Freeze a separate unseen
+synthetic corpus and independent contracts before running that gate, record
+the actual model/revision, measured tokens, time, verified outcome and scope
+violations, and retain blocked/no-tests outcomes in the denominator. Do not
+tune on that held-out set or claim model performance based on reference repairs.
