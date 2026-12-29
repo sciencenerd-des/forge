@@ -92,3 +92,26 @@ The actual UI labels every such result review-only and test status not run.
 The next gate is a separately approved, isolated candidate test action that
 authenticates the exact patch/candidate and runs independent tests before
 promotion to a verified coding result.
+
+### Candidate verification prerequisite (not a runnable action)
+
+The internal batch test artifact contract reconstructs the exact candidate
+from a canonical bounded tar produced by the review claim, not from the
+displayed unified diff. It requires the original durable task envelope and a
+successful, unexecuted review receipt. The original approval digest, complete
+receipt digest, pinned commit, baseline and candidate archive hashes, and
+unchanged committed tests are included in a separate verification manifest.
+Reconstruction re-reads only the exact Git commit and rejects any extra,
+deleted, mode-changed or noncanonical candidate entry. It never reads a
+working-tree edit. The first eligible project shape is deliberately limited
+to two/three approved plain root Python modules, optional SPEC.md and committed
+tests/test_*.py, with existing coding archive and file limits. Test files and
+startup hooks cannot be approved edit targets.
+
+This helper is not exposed through an endpoint and does not persist artifacts,
+grant approval, run Docker, or execute Python project code. The next integration
+must securely persist the private artifact only in the winning receipt
+transaction, bind a new one-shot approval to the actual image and trusted
+runner, and verify the pinned baseline and candidate separately in fresh
+isolated containers. Legacy receipts without private artifacts fail closed.
+Test and deployment readiness remain distinct.
