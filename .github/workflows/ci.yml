@@ -136,6 +136,9 @@ jobs:
           FORGE_STRATA_BROWSER: "1"
           FORGE_UI_SCREENSHOTS: ../strata-browser-evidence
         run: pytest -q -s tests/test_strata_review.py -k browser
+      - name: Browser workspace recovery and approval states
+        timeout-minutes: 3
+        run: npm --prefix web run test:ui
       - uses: actions/upload-artifact@v4
         if: always()
         with:
