@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -461,11 +462,15 @@ def browser_actions_execute(session_id: str, db: Session = Depends(get_db)) -> d
         raise translate_errors(error) from error
 
 
-from forge_pge.forge_a2a.server import router as a2a_router
-
 from .providers_api import router as providers_router
 
 app.include_router(providers_router)
-app.include_router(a2a_router)
+# The desktop allowlist excludes A2A. Importing its bridge nevertheless
+# bootstraps the legacy graph-engine database (including PostgreSQL-only
+# indexes). Do not touch that schema from the isolated SQLite sidecar.
+if os.environ.get("FORGE_CONTROL_DESKTOP_ONLY") != "1":
+    from forge_pge.forge_a2a.server import router as a2a_router
+
+    app.include_router(a2a_router)
 
 app.include_router(inbox_router, dependencies=[Depends(require_control_token)])

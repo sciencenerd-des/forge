@@ -188,6 +188,7 @@ def main():
         raise SystemExit("Desktop runtime must start with cwd set to FORGE_HOME.")
     os.environ["FORGE_CONTROL_DATABASE_URL"] = "sqlite:///./control.db"
     os.environ["DATABASE_URL"] = "sqlite:///./control.db"
+    os.environ["FORGE_CONTROL_DESKTOP_ONLY"] = "1"
     raw = _read_config_bytes(os.environ["FORGE_DESKTOP_CONFIG"])
     config = DesktopConfig.model_validate_json(raw)
     ready = Path(os.environ["FORGE_DESKTOP_READY"])

@@ -55,6 +55,7 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
             assert client.post("/runtime/runs/start", headers=headers, json={}).status_code == 404
             assert client.post("/external-actions", headers=headers, json={}).status_code == 404
             assert client.get("/providers", headers=headers).status_code == 404
+            assert client.post("/a2a", headers=headers, json={}).status_code == 404
         proc.stdin.close()
         assert proc.wait(timeout=8) == 0
         assert not marker.exists()
@@ -63,6 +64,8 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
         assert db_path.is_file()
         with sqlite3.connect(db_path) as db:
             assert db.execute("SELECT title FROM inbox_sessions").fetchone() == ("Synthetic sidecar goal",)
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            assert not tables.intersection({"messages", "forge_projects", "forge_events", "forge_memory_items"})
     finally:
         if proc.poll() is None:
             proc.kill()
