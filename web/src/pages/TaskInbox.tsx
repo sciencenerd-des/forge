@@ -26,6 +26,7 @@ import {
   type Goal,
 } from '../lib/workspace'
 import Workflow from '../Workflow'
+import ActivityTimeline from './ActivityTimeline'
 import { Alert, Empty, Facts, Filter, Heading, Receipt, Status } from '../ui'
 
 const actions = [
@@ -319,6 +320,7 @@ export default function Goals({
             ))}
           </div>
         )}
+        <ActivityTimeline key={goal.id} goal={goal} />
         <h2>{goal.tasks.length ? 'Add another task' : 'Choose a task'}</h2>
         {composer}
       </>

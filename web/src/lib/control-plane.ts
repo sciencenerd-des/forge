@@ -57,6 +57,21 @@ export interface InboxSession {
   created_at: string
 }
 
+export interface InboxEvent {
+  sequence: number
+  task_id: string
+  kind: 'requested' | 'approved' | 'denied' | 'revoked' | 'claim_committed' | 'completed' | 'cancel_requested' | 'interrupted_resolved'
+  occurred_at: string
+  scope_digest: string
+  receipt_status: WatchReceipt['status'] | null
+}
+
+export interface InboxEventPage {
+  schema_version: 1
+  events: InboxEvent[]
+  older_before: number | null
+}
+
 export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1'
 
 export interface CodingPreflight {
@@ -305,6 +320,10 @@ export class ControlPlaneClient {
 
   listInboxTasks(sessionId: string): Promise<InboxTask[]> {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`)
+  }
+
+  listInboxEvents(sessionId: string): Promise<InboxEventPage> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/events`)
   }
 
   createInboxTask(sessionId: string, id: string, action: InboxAction, options?: CodingOptions): Promise<InboxTask> {

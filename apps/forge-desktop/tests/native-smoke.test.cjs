@@ -10,7 +10,7 @@ const id = '12345678-1234-4321-9876-123456789012'
 const reloadId = '80936c0e-0b28-4600-9000-000000000001'
 const relaunchId = '80936c0e-0b28-4600-9000-000000000002'
 
-async function recover({ reloaded, missing = false, duplicate = false }) {
+async function recover({ reloaded, missing = false, duplicate = false, missingActivity = false }) {
   const state = { refresh: 0, click: 0, signals: [], failures: [] }
   const location = { hash: '', reload() { assert.fail('Unexpected second reload') } }
   const document = { activeElement: null }
@@ -28,9 +28,11 @@ async function recover({ reloaded, missing = false, duplicate = false }) {
     'Turn 1: 256 input · 50 output · 306 total (reported)',
     'Turn 2: 256 input · 50 output · 306 total (derived)',
   ].map(textContent => ({ textContent }))
+  const events = (missingActivity ? ["Receipt saved"] : ["Receipt saved", "Execution claim saved", "Approval recorded", "Scope requested"]).map(textContent => ({ textContent }))
   document.querySelector = selector => {
     if (selector.includes('Refresh workspace')) return { click() { state.refresh++ } }
     if (selector === 'input[type=password]') return null
+    if (selector === '[aria-labelledby="activity-heading"]') return { querySelectorAll: () => events }
     assert.fail('Unexpected composer lookup: ' + selector)
   }
   document.querySelectorAll = selector => {
@@ -44,6 +46,7 @@ async function recover({ reloaded, missing = false, duplicate = false }) {
       assert.equal(location.hash, '#goals/' + id)
       return [patch]
     }
+    if (selector === '[aria-labelledby="activity-heading"] li') return events
     if (selector === 'p') return [{ textContent: 'Test status is not run' }]
     if (selector.includes('token usage') || selector.includes('token counts')) return usage
     assert.fail('Unexpected DOM lookup: ' + selector)
@@ -99,4 +102,11 @@ test('lost goal or duplicate identity fails closed instead of creating a new rev
     assert.equal(state.signals.length, 0)
     assert.equal(state.click, 0)
   }
+})
+
+
+test('relaunch does not signal success when the activity trail is incomplete', async () => {
+  const state = await recover({ reloaded: true, missingActivity: true })
+  assert.match(state.failures[0], /recorded activity trail/)
+  assert.equal(state.signals.length, 0)
 })

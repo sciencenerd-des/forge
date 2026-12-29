@@ -32,6 +32,8 @@ function operation(path: string, init: RequestInit, provider?: Provider): Bridge
   const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
   if (method === 'POST' && path === '/inbox/sessions') return { op: 'create_session', body }
   if (method === 'POST' && path === '/repo-watch/local-model') return { op: 'local_model', body }
+  const events = /^\/inbox\/sessions\/([^/]+)\/events$/.exec(path)
+  if (method === 'GET' && events) return { op: 'events', session: events[1] }
   const task = /^\/inbox\/sessions\/([^/]+)\/tasks(?:\/([^/]+)\/([^/]+))?$/.exec(path)
   if (task) {
     const [, session, id, action] = task

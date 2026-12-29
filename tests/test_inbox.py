@@ -26,7 +26,7 @@ def setup_inbox(tmp_path, monkeypatch):
                     "commit", "--allow-empty", "-m", "fixture"], cwd=repo, check=True, capture_output=True)
     url = "sqlite:///" + str(tmp_path / "inbox.db")
     engine = create_engine(url)
-    inbox.Base.metadata.create_all(engine, tables=[inbox.InboxSession.__table__, inbox.InboxTask.__table__, inbox.SandboxJob.__table__])
+    inbox.Base.metadata.create_all(engine, tables=[inbox.InboxSession.__table__, inbox.InboxTask.__table__, inbox.SandboxJob.__table__, inbox.InboxEvent.__table__])
     monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
     monkeypatch.setattr(inbox, "project_checkout", lambda project: str(repo) if project == "fixture" else None)
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "fixture-inbox-token")
@@ -121,6 +121,7 @@ def test_interruption_rolls_back_claim_and_can_resume(setup_inbox, monkeypatch):
     with pytest.raises(RuntimeError, match="synthetic interruption"):
         client.post(action + "/run", headers=HEADERS, json=payload)
     assert client.get(url, headers=HEADERS).json()[0]["state"] == "approved"
+    assert [e["kind"] for e in activity(client, url)["events"]] == ["approved", "requested"]
     monkeypatch.setattr(inbox, "check_checkout", original)
     assert client.post(action + "/run", headers=HEADERS, json=payload).json()["receipt"]["status"] == "passed"
 
@@ -283,6 +284,7 @@ def test_expired_claim_recovery_never_executes_again(setup_inbox, monkeypatch):
     assert recovered["receipt"]["cleanup"] == "unconfirmed"
     assert client.post(action + "/run", headers=HEADERS, json=scope).json() == recovered
     assert client.post(action + "/recover", headers=HEADERS, json=scope).json() == recovered
+    assert [e["kind"] for e in activity(client, url)["events"]] == ["interrupted_resolved", "approved", "requested"]
     reopened.dispose()
 
 
@@ -880,3 +882,112 @@ def test_coding_browser(setup_inbox, monkeypatch, model_wire):
             assert_snake_receipt(repo, {"receipt": row.receipt}, model_wire)
         else:
             assert row.receipt["status"] == "blocked" and model_wire["used"][-1] == "run_tests"
+
+
+def activity(client, url, query=""):
+    result = client.get(url.removesuffix("/tasks") + "/events" + query, headers=HEADERS)
+    assert result.is_success, result.text
+    return result.json()
+
+
+def test_activity_is_transactional_scoped_and_paginated(setup_inbox, monkeypatch):
+    client, engine, _ = setup_inbox
+    url, task = create_task(client)
+    action = url + "/" + task["id"]
+    payload = {"digest": task["digest"]}
+    path = url.removesuffix("/tasks") + "/events"
+    assert client.get(path).status_code == 401
+    assert client.get(f"/inbox/sessions/{uuid4()}/events", headers=HEADERS).status_code == 404
+    assert client.get(path + "?limit=101", headers=HEADERS).status_code == 422
+    assert client.get(path + "?before=0", headers=HEADERS).status_code == 422
+    assert client.post(action + "/decision", headers=HEADERS, json={**payload, "approved": True}).is_success
+    assert client.post(action + "/decision", headers=HEADERS, json={**payload, "approved": True}).is_success
+    assert client.post(action + "/run", headers=HEADERS, json=payload).is_success
+    assert client.post(action + "/run", headers=HEADERS, json=payload).is_success
+    page = activity(client, url, "?limit=2")
+    assert page["schema_version"] == 1 and page["older_before"] == 2
+    assert [(e["sequence"], e["kind"], e["receipt_status"]) for e in page["events"]] == [
+        (3, "completed", "passed"), (2, "approved", None),
+    ]
+    old = activity(client, url, "?before=2")
+    assert old["older_before"] is None and [e["kind"] for e in old["events"]] == ["requested"]
+    for e in page["events"] + old["events"]:
+        assert e["task_id"] == task["id"] and e["scope_digest"] == task["digest"]
+        assert set(e) == {"sequence", "task_id", "kind", "occurred_at", "scope_digest", "receipt_status"}
+    other_url, _ = create_task(client)
+    assert len(activity(client, other_url)["events"]) == 1
+    engine.dispose()
+    reopened = create_engine(str(engine.url))
+    monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=reopened, expire_on_commit=False))
+    assert activity(TestClient(app), url)["events"] == page["events"] + old["events"]
+    reopened.dispose()
+
+
+def test_failed_event_write_rolls_back_decision(setup_inbox, monkeypatch):
+    client, _, _ = setup_inbox
+    url, task = create_task(client)
+    action = url + "/" + task["id"]
+    payload = {"digest": task["digest"], "approved": True}
+    original = inbox.append_inbox_event
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("synthetic event failure")
+
+    monkeypatch.setattr(inbox, "append_inbox_event", fail)
+    with pytest.raises(RuntimeError, match="synthetic event failure"):
+        client.post(action + "/decision", headers=HEADERS, json=payload)
+    assert client.get(url, headers=HEADERS).json()[0]["state"] == "pending"
+    assert [e["kind"] for e in activity(client, url)["events"]] == ["requested"]
+    monkeypatch.setattr(inbox, "append_inbox_event", original)
+    assert client.post(action + "/decision", headers=HEADERS, json=payload).is_success
+    assert [e["kind"] for e in activity(client, url)["events"]] == ["approved", "requested"]
+
+
+def test_activity_sequence_serializes_concurrent_tasks_in_one_session(setup_inbox):
+    client, _, _ = setup_inbox
+    url, task = create_task(client)
+    # Two concurrent task creations must each have a distinct sequence.
+    other = [{"id": str(uuid4())} for _ in range(2)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(client.post, url, headers=HEADERS, json=body) for body in other]
+        assert [f.result(10).status_code for f in results] == [201, 201]
+    events = activity(client, url)["events"]
+    assert [e["sequence"] for e in events] == [3, 2, 1]
+    assert {e["task_id"] for e in events} == {task["id"], *(i["id"] for i in other)}
+
+
+def test_legacy_tasks_have_no_fabricated_events(setup_inbox):
+    client, _, _ = setup_inbox
+    url, task = create_task(client)
+    with inbox.SessionLocal() as db:
+        # Reproduce a task saved before the additive journal existed.
+        db.query(inbox.InboxEvent).filter_by(task_id=task["id"]).delete()
+        db.commit()
+    assert activity(client, url)["events"] == []
+    action = url + "/" + task["id"]
+    assert client.post(action + "/decision", headers=HEADERS,
+                       json={"digest": task["digest"], "approved": False}).is_success
+    assert [e["kind"] for e in activity(client, url)["events"]] == ["denied"]
+
+
+def test_sandbox_journal_claim_and_completion_are_atomic(setup_inbox, monkeypatch):
+    client, _, repo = setup_inbox
+    url, task = pinned_task(client, monkeypatch, repo)
+    action = url + "/" + task["id"]
+    payload = {"digest": task["digest"]}
+    assert client.post(action + "/decision", headers=HEADERS, json={**payload, "approved": True}).is_success
+
+    def runner(*_args):
+        assert [e["kind"] for e in activity(client, url)["events"]] == [
+            "claim_committed", "approved", "requested",
+        ]
+        return {"status": "passed", "reason": None, "commit": task["sandbox"]["commit"], "checks": []}
+
+    monkeypatch.setattr(inbox, "run_pinned", runner)
+    first = client.post(action + "/run", headers=HEADERS, json=payload)
+    assert first.is_success and first.json()["receipt"]["status"] == "passed"
+    assert client.post(action + "/run", headers=HEADERS, json=payload).json() == first.json()
+    assert [e["kind"] for e in activity(client, url)["events"]] == [
+        "completed", "claim_committed", "approved", "requested",
+    ]

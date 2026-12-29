@@ -371,6 +371,11 @@ def test_strata_review_cancel_prevents_patch_publication(review_project, wire):
         wire["release"].set()
         assert run.result(6).json() == stopped.json()
     assert len(wire["completions"]) == 1
+    events = client.get(route.rsplit("/tasks/", 1)[0] + "/events", headers=HEADERS).json()["events"]
+    assert [e["kind"] for e in events] == [
+        "cancel_requested", "claim_committed", "approved", "requested",
+    ]
+    assert events[0]["receipt_status"] == "blocked"
 
 
 @pytest.mark.skipif(os.getenv("FORGE_STRATA_BROWSER") != "1", reason="requires npm ci and Chrome")

@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, ForeignKey, String, select, update
+from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 
@@ -97,6 +97,40 @@ class SandboxJob(Base):
     scope: Mapped[dict] = mapped_column(JSON)
     claimed_at: Mapped[str | None] = mapped_column(String(40))
     recover_after: Mapped[str | None] = mapped_column(String(40))
+
+
+class InboxEvent(Base):
+    """Additive journal; no historical transitions are inferred from old rows."""
+    __tablename__ = "inbox_events"
+    session_id: Mapped[str] = mapped_column(ForeignKey("inbox_sessions.id"), primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("inbox_tasks.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    occurred_at: Mapped[str] = mapped_column(String(40))
+    scope_digest: Mapped[str] = mapped_column(String(64))
+    receipt_status: Mapped[str | None] = mapped_column(String(24))
+    __table_args__ = (UniqueConstraint("task_id", "kind", name="uq_inbox_event_task_kind"),)
+
+
+def append_inbox_event(db: Session, *, session_id: str, task_id: str, scope_digest: str,
+                       kind: str, stamp: str, receipt_status: str | None = None) -> None:
+    # Called only after a successful state mutation, in the same transaction.
+    # Flush new tasks (SQLite's one writer), then serialize sequence allocation
+    # with the parent session row lock on PostgreSQL. No model I/O under lock.
+    db.flush()
+    if db.scalar(select(InboxSession.id).where(InboxSession.id == session_id).with_for_update()) is None:
+        raise RuntimeError("Inbox event session is unavailable.")
+    sequence = db.scalar(select(func.max(InboxEvent.sequence)).where(InboxEvent.session_id == session_id))
+    db.add(InboxEvent(session_id=session_id, sequence=(sequence or 0) + 1, task_id=task_id,
+                      kind=kind, occurred_at=stamp, scope_digest=scope_digest,
+                      receipt_status=receipt_status))
+    db.flush()
+
+
+def journal(db: Session, row: InboxTask, kind: str, stamp: str,
+            receipt_status: str | None = None) -> None:
+    append_inbox_event(db, session_id=row.session_id, task_id=row.id, scope_digest=row.digest,
+                       kind=kind, stamp=stamp, receipt_status=receipt_status)
 
 
 class Input(BaseModel):
@@ -197,6 +231,22 @@ class TaskOut(BaseModel):
     claimed_at: str | None
     recover_after: str | None
     recoverable: bool
+
+
+class InboxEventOut(BaseModel):
+    sequence: int
+    task_id: UUID
+    kind: Literal["requested", "approved", "denied", "revoked", "claim_committed",
+                  "completed", "cancel_requested", "interrupted_resolved"]
+    occurred_at: str
+    scope_digest: str
+    receipt_status: Literal["passed", "failed", "blocked", "review_ready"] | None
+
+
+class InboxEventPage(BaseModel):
+    schema_version: Literal[1] = 1
+    events: list[InboxEventOut]
+    older_before: int | None
 
 def db_session():
     with SessionLocal() as db:
@@ -303,6 +353,23 @@ def tasks(session_id: UUID, db: Session = Depends(db_session)) -> list[dict]:
     return [task_public(row) for row in rows]
 
 
+@router.get("/sessions/{session_id}/events", response_model=InboxEventPage)
+def events(session_id: UUID, before: int | None = Query(default=None, ge=1),
+           limit: int = Query(default=100, ge=1, le=100),
+           db: Session = Depends(db_session)) -> dict:
+    require_session(db, session_id)
+    query = select(InboxEvent).where(InboxEvent.session_id == str(session_id))
+    if before is not None:
+        query = query.where(InboxEvent.sequence < before)
+    rows = db.scalars(query.order_by(InboxEvent.sequence.desc()).limit(limit + 1)).all()
+    visible = rows[:limit]
+    return {"events": [{
+        "sequence": row.sequence, "task_id": row.task_id, "kind": row.kind,
+        "occurred_at": row.occurred_at, "scope_digest": row.scope_digest,
+        "receipt_status": row.receipt_status,
+    } for row in visible], "older_before": visible[-1].sequence if len(rows) > limit else None}
+
+
 @router.post("/sessions/{session_id}/tasks", status_code=201, response_model=TaskOut, response_model_exclude_unset=True)
 def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_session)) -> dict:
     session = require_session(db, session_id)
@@ -350,6 +417,7 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
             row.sandbox_job = SandboxJob(task_id=key, scope=scope)
         db.add(row)
         try:
+            journal(db, row, "requested", created)
             db.commit()
             return task_public(row)
         except IntegrityError:
@@ -396,6 +464,7 @@ def decide(session_id: UUID, task_id: UUID, body: DecisionInput,
         InboxTask.expires_at > stamp,
     ).values(state=target, decided_at=stamp).execution_options(synchronize_session=False))
     if result.rowcount == 1:
+        journal(db, row, target, stamp)
         db.commit()
         db.refresh(row)
         return task_public(row)
@@ -418,6 +487,7 @@ def revoke(session_id: UUID, task_id: UUID, body: ScopeInput,
         InboxTask.expires_at > stamp,
     ).values(state="revoked", revoked_at=stamp).execution_options(synchronize_session=False))
     if result.rowcount == 1:
+        journal(db, row, "revoked", stamp)
         db.commit()
         db.refresh(row)
         return task_public(row)
@@ -574,9 +644,11 @@ def _launch(session_id, task_id, body, db, key):
         return execute_sandbox_claim(db, row, stamp, key, prepared)
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
                **check_checkout(row.checkout)}
+    completed = now()
     db.execute(update(InboxTask).where(InboxTask.id == row.id).values(
-        state="complete", completed_at=now(), receipt=receipt
+        state="complete", completed_at=completed, receipt=receipt
     ).execution_options(synchronize_session=False))
+    journal(db, row, "completed", completed, receipt["status"])
     db.commit()
     db.refresh(row)
     return task_public(row)
@@ -593,6 +665,7 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
     job.recover_after = (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat(timespec="microseconds")
     scope, task_id, checkout, deadline = dict(job.scope), row.id, row.checkout, job.recover_after
     digest, project = row.digest, row.project_id
+    journal(db, row, "claim_committed", stamp)
     db.commit()
 
     def checkpoint():
@@ -624,10 +697,12 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
             result = blocked(scope, "Sandbox runner failed without verified evidence",
                              "unconfirmed" if key is not None else cleanup_owned_container(scope, task_id))
     receipt = {"id": task_id, "project_id": project, "created_at": now(), **result}
+    completed = now()
     saved = db.execute(update(InboxTask).where(
         InboxTask.id == task_id, InboxTask.state == "checking", InboxTask.digest == digest,
-    ).values(state="complete", completed_at=now(), receipt=receipt).execution_options(synchronize_session=False))
+    ).values(state="complete", completed_at=completed, receipt=receipt).execution_options(synchronize_session=False))
     if saved.rowcount == 1:
+        journal(db, row, "completed", completed, receipt["status"])
         db.commit()
     else:
         db.rollback()
@@ -647,7 +722,7 @@ def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
     if (row.state != "checking" or not row.sandbox_job.recover_after
             or row.sandbox_job.recover_after > now()):
         raise HTTPException(409, "No expired sandbox claim to recover")
-    return _interrupt(db, row, body, "Interrupted claim: execution outcome unknown. Never automatically rerun.")
+    return _interrupt(db, row, body, "Interrupted claim: execution outcome unknown. Never automatically rerun.", "interrupted_resolved")
 
 
 @router.post("/sessions/{session_id}/tasks/{task_id}/cancel", response_model=TaskOut, response_model_exclude_unset=True)
@@ -658,10 +733,10 @@ def cancel(session_id: UUID, task_id: UUID, body: ScopeInput, db: Session = Depe
         raise HTTPException(409, "No active coding claim")
     reason = ("Cancellation requested. No patch will be published for this claim."
               if row.action == strata.ACTION else "Cancellation requested. In-flight work and cleanup unconfirmed.")
-    return _interrupt(db, row, body, reason)
+    return _interrupt(db, row, body, reason, "cancel_requested")
 
 
-def _interrupt(db, row, body, reason):
+def _interrupt(db, row, body, reason, event_kind):
     if row.action == strata.ACTION:
         cleanup = "not_attempted"
     elif row.action == coding.ACTION:
@@ -670,10 +745,12 @@ def _interrupt(db, row, body, reason):
         cleanup = cleanup_owned_container(row.sandbox_job.scope, row.id)
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
                **blocked(row.sandbox_job.scope, reason, cleanup)}
+    completed = now()
     saved = db.execute(update(InboxTask).where(
         InboxTask.id == row.id, InboxTask.state == "checking", InboxTask.digest == body.digest,
-    ).values(state="complete", receipt=receipt, completed_at=now()).execution_options(synchronize_session=False))
+    ).values(state="complete", receipt=receipt, completed_at=completed).execution_options(synchronize_session=False))
     if saved.rowcount == 1:
+        journal(db, row, event_kind, completed, receipt["status"])
         db.commit()
     else:
         db.rollback()

@@ -83,6 +83,7 @@ ROUTES = {
     "/repo-watch/local-model": {"POST"},
     "/inbox/sessions": {"GET", "POST"},
     "/inbox/sessions/{session_id}/tasks": {"GET", "POST"},
+    "/inbox/sessions/{session_id}/events": {"GET"},
     **{"/inbox/sessions/{session_id}/tasks/{task_id}/" + name: {"POST"}
        for name in ("decision", "revoke", "recover", "run", "preflight", "code", "cancel")},
 }

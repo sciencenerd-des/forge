@@ -50,6 +50,17 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
                 "title": "Synthetic sidecar goal", "project_id": "fixture",
             })
             assert created.status_code == 201
+            event_path = "/inbox/sessions/" + created.json()["id"] + "/events"
+            assert client.get(event_path).status_code == 401
+            assert client.get(event_path, headers=headers).json() == {
+                "schema_version": 1, "events": [], "older_before": None,
+            }
+            action = client.post(event_path.removesuffix("/events") + "/tasks", headers=headers,
+                                 json={"id": "80936c0e-0b28-4600-9000-000000000082"})
+            assert action.status_code == 201
+            events = client.get(event_path, headers=headers).json()["events"]
+            assert [event["kind"] for event in events] == ["requested"]
+            assert events[0]["scope_digest"] == action.json()["digest"]
             projects = client.get("/runtime/projects", headers=headers).json()
             assert projects[0]["id"] == "fixture"
             assert client.post("/runtime/runs/start", headers=headers, json={}).status_code == 404

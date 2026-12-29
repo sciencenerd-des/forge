@@ -40,6 +40,9 @@ pub enum Request {
     Tasks {
         session: Uuid,
     },
+    Events {
+        session: Uuid,
+    },
     CreateTask {
         session: Uuid,
         body: Value,
@@ -113,6 +116,7 @@ impl Request {
                 write(Method::POST, "/inbox/sessions".into(), Some(body))
             }
             Self::Tasks { session } => read(&format!("/inbox/sessions/{session}/tasks")),
+            Self::Events { session } => read(&format!("/inbox/sessions/{session}/events")),
             Self::CreateTask { session, body } => write(
                 Method::POST,
                 format!("/inbox/sessions/{session}/tasks"),
@@ -264,6 +268,8 @@ mod tests {
             r#"{"op":"projects","url":"https://invalid.test"}"#,
             r#"{"op":"start_run","body":{}}"#,
             r#"{"op":"tasks","session":"../../health"}"#,
+            r#"{"op":"events","session":"../../health"}"#,
+            r#"{"op":"events","session":"00000000-0000-4000-8000-000000000001","url":"https://invalid.test"}"#,
             r#"{"op":"local_model","key":"do-not-forward"}"#,
         ] {
             assert!(
@@ -277,6 +283,11 @@ mod tests {
         }
         .route()
         .is_err());
+        let session = Uuid::nil();
+        let route = Request::Events { session }.route().unwrap();
+        assert_eq!(route.path, format!("/inbox/sessions/{session}/events"));
+        assert_eq!(route.method, Method::GET);
+        assert!(route.body.is_none() && route.provider.is_none());
         assert_eq!(
             (Request::Projects {}).route().unwrap().path,
             "/runtime/projects"

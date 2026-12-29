@@ -1,0 +1,64 @@
+# Forge personal agent acceptance matrix
+
+Updated 2026-12-29. This is a product engineering target, not a claim of equal
+model intelligence or equivalence to any proprietary service. The references
+describe public capabilities, not hidden internals.
+
+| Public reference | Product behavior to match |
+| --- | --- |
+| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Persistent work context, specialist handoffs, reusable skills, schedules and event triggers, cross-device messaging. |
+| [Claude Duet](https://claude.com/product/claude-duet) | Proactive task discovery, connected tools, visible progress, background completion and approval of consequential actions. |
+| [OpenAI Dots](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) | An ongoing personal assistant, durable tasks, connected and local execution, memory, delegated work, owner controls. |
+| [Muse Code](https://dev.meta.ai/docs/cookbook/muse-code), [Muse personal agents](https://research.meta.ai/blog/muse-wonder) | Auditable session events, goal tracking, verified isolation, recovery, specialist fanout, persistent user-owned context. |
+
+## Evidence gates
+
+A gate is passed only with executable regression coverage and a representative
+end-to-end run on the intended operating surface. A synthetic model is suitable
+for deterministic safety and recovery tests but does not establish model
+performance. A real local-model receipt is not a passing test unless tests ran.
+Do not convert a cancelled CI job into a pass.
+
+| Capability | Current evidence / gap | Acceptance gate |
+| --- | --- | --- |
+| Durable goals and activity | Main has named sessions, exact-scope task approvals and receipts; the activity-journal slice records task transitions without retaining model prompts. | Two real, independently evaluated multi-step goals survive restart with their activity and approvals; every committed transition is visible, no fabricated outcomes. |
+| Coding and independent verification | Single-file Strata static review and bounded Unsloth/Docker coding; actual local Qwen dogfooding in draft #49 took an independent fixture from 7/10 to 10/10 in two iterations. | At least 30 varied held-out coding tasks, including multi-file edits, test-first diagnosis and repair. Report exact task success and costs/latency; target at least 80% verified completion, no writes outside approved scope, no model verdict counted as test evidence. |
+| Durable execution and isolation | Same-schema interruption, previous-wheel and seven-day recovery tests in drafts #47/#48; native artifact and paired runtime previously verified. | Kill/restart before claim, during tool, after receipt and during an upgrade; zero duplicate committed side effects. Explicit unknown outcome when evidence is missing. Verify containment and fail closed when unavailable. Version schemas before incompatible migrations. |
+| Permissions and secrets | Explicit task digest and limited desktop bridge; provider credentials separate from model inputs. | Adversarial exercise of injected instructions, stale approvals, scope expansion, policy-file edits, unsafe URLs and credential requests; zero unauthorized consequential actions across 100 test cases. No security promise outside the tested scope. |
+| Context and memory | Context compaction exists; long-lived user-editable personal context remains missing. | Provenance-bound memory, opt-in cross-task use, deletion/expiry, conflict handling; 20 held-out recall/deletion scenarios with no credential persistence or context-as-authority. |
+| Proactive routines | Local daily Repo Watch; schedules operated only while the sidecar is running. | Seven-day outage rehearsal and live week-long local trial, trigger deduplication, pause/stop, visible deferred/blocked status. No silent catch-up or fabricated work. Save a successful workflow as an explicit reusable skill; repeat with a fresh task. |
+| Specialists | Existing PGE roles and deterministic tool contracts, not yet a complete desktop handoff. | Planner, worker and independent evaluator with separate scoped workspaces, task/result lineage and cancellation. Serialize inference on memory-constrained hardware; no hidden fallback. |
+| Connectors and computer use | Local Git and repository tools first; general connected-app workflow not enabled in the desktop beta. | Read-only file/GitHub and scoped MCP connectors; later email/calendar and browser workflows with credential isolation, prompt-injection fixture coverage, visible approval before external writes and actual end-to-end test. |
+| Rust desktop and mobile companion | Tauri desktop beta with private Python runtime; mobile is a roadmap item. | Verified macOS native review, packaging, rollback, accessible activity/approval UI; then explicitly paired Rust iOS/Android companion for task review/approval, no exposed inference endpoint. |
+| Always-on work | Local-first inference depends on an awake owner-controlled host; local routines can recover missed checks but cannot run while machine is off. | Optional owner-operated always-on host, safe migration/handoff, verified authentication and resource limits. No claim of free equivalent hosted compute or bypass of the owner's cost restrictions. |
+
+## Milestone sequence
+
+1. Make task activity durable and visible end-to-end (this slice).
+2. Add scoped goal plans and bounded multi-file candidate editing, independently tested; enable real-local dogfood for successive revisions without modifying the live checkout.
+3. Add explicit schema/upgrade gates, cancel/recover, evidence-based completion and a reusable evaluation suite. Reuse existing same-schema and packaged-wheel evidence rather than inventing migration coverage.
+4. Add memory, routine/pause controls and safe specialist handoffs.
+5. Add opt-in connectors and a separate permission boundary for browser/remote actions.
+6. Finish native desktop UX, secure mobile pairing and optional self-hosted persistence.
+
+Every change stays on a reviewable branch until independently verified and
+approved. No paid service, unrequested telemetry, auto-merge, release or public
+deployment is required to reach the local-first gates.
+
+## Activity journal contract
+
+New transitions insert one fixed-kind event in the same transaction as their
+state change in an additive `inbox_events` table. The parent session row lock
+serializes per-session sequence allocation on PostgreSQL; SQLite serializes
+writes. Replayed requests do not append events. An event records the task UUID,
+scope digest, event kind, timestamp and optional receipt verdict, not the
+model's raw text, patches, key, token IDs, source or prompts. This is an
+operator audit trail, not a tamper-evident database or resumable model
+conversation. Events are append-only through the application; privileged DB
+operators can still modify the database.
+
+The authenticated read endpoint returns at most 100 newest entries and an
+older-page cursor. The desktop bridge permits only a typed session UUID read.
+The goal screen shows recorded transitions, never inferring past ones for
+legacy tasks. No claim event is interpreted as proof an underlying provider
+continues computing. Receipt verdicts and request events remain distinct.

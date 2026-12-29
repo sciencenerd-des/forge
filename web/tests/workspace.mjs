@@ -191,6 +191,14 @@ async function intercept(route) {
     sessions.unshift({ ...body, created_at: stamp })
     return send(sessions[0], 201)
   }
+  if (method === 'GET' && /^\/inbox\/sessions\/[^/]+\/events$/.test(path)) {
+    const sid = path.split('/')[3]
+    const rows = tasks.filter((t) => t.session_id === sid)
+    return send({ schema_version: 1, older_before: null, events: rows.slice(0, 1).map((t) => ({
+      sequence: 1, task_id: t.id, kind: 'requested', occurred_at: stamp,
+      scope_digest: t.digest, receipt_status: null,
+    })) })
+  }
   if (path.startsWith('/inbox/sessions/')) {
     const [, , , sid, , id, op] = path.split('/')
     if (method === 'GET') return stale ? send({}, 503) : send(tasks.filter((t) => t.session_id === sid))
@@ -358,6 +366,8 @@ try {
   await button('Clear search').click()
   await show('Check the release branch')
   await open('goals/' + sessions[3].id, 'Image unavailable')
+  await show('Activity history')
+  await show('Scope requested')
   await assertStage('Receipt', 'blocked')
   const previous = tasks[3].receipt
   tasks[3].receipt = { ...previous, status: 'failed', checks: [{ name: sandbox.command, exit_code: 1 }] }
