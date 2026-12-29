@@ -197,3 +197,33 @@ button; the Rust bridge, frontend affordance, and packaged end-to-end test
 are still subsequent milestones. Synthetic provider fixtures exercise the
 API decision, cancellation, recovery and replay. A real Docker inbox regression
 is included in hosted CI; no live model or user project is involved.
+
+### Desktop verification workflow
+
+The goal screen offers **Verify reviewed candidate** only for a saved goal.
+The operator explicitly selects a recent batch review; the screen filters
+plausible root-module reviews with the retention policy, while the backend
+remains authoritative about private payload availability, eligibility and
+expiry. No default selection, model, provider key or automatic execution.
+Preparing the scope displays original review and approval/receipt hashes,
+independent tests and full candidate hashes, pinned baseline, image/runner
+and expiry. A separate approval and Run approved verification action uses
+the existing fixed Rust bridge operations (no new arbitrary routes); the
+non-coding run does not request Keychain credentials. Cancel and recovery
+retain the durable one-shot rules.
+
+The comparison receipt distinguishes failure-to-pass, regression, both passed
+and both failed, and shows each phase's exit code, observed isolation and
+cleanup, hashes and container identity. Incomplete comparisons are explicitly
+not verified. No patch is automatically applied. Browser request timeout
+allows the bounded 180-second verification claim without extending the
+server-side execution deadline.
+
+Hosted CI includes the actual goal-screen verification flow in Chromium with
+real Docker and synthetic retained review, and a clean installed desktop-only
+wheel through the actual isolated backend with real Docker. It checks that
+the original review remains untouched, the test decision is separate, no
+model-key request occurs, and the receipt persists on reload/replay. The
+existing Rust operation whitelist is regression-tested for keyless create,
+run, cancel and recover. Native macOS UI smoke is distinct from these tests;
+a successful browser or installed backend test alone is not native validation.

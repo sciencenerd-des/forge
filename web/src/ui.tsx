@@ -15,7 +15,7 @@ export function Heading({ title, children }: { title: string; children?: ReactNo
 export function Status({ value }: { value: string }) {
   const tone = ['verified', 'passed', 'running', 'reachable', 'ready'].includes(value)
     ? 'good'
-    : ['pending', 'expired', 'complete_unverified', 'unknown', 'unconfirmed'].includes(value)
+    : ['pending', 'expired', 'complete_unverified', 'unknown', 'unconfirmed', 'no_tests'].includes(value)
       ? 'warn'
       : [
             'failed',
@@ -24,6 +24,8 @@ export function Status({ value }: { value: string }) {
             'unreachable',
             'auth_error',
             'invalid',
+            'timeout',
+            'test_error',
             'Receipt unavailable',
           ].includes(value)
         ? 'bad'
@@ -95,8 +97,15 @@ export function Facts({ rows }: { rows: Record<string, ReactNode> }) {
 export function Receipt({
   row,
 }: {
-  row: WatchReceipt & Pick<NonNullable<InboxTask['receipt']>, 'cleanup' | 'sandbox' | 'review'>
+  row: WatchReceipt & Pick<NonNullable<InboxTask['receipt']>, 'cleanup' | 'sandbox' | 'review' | 'verification_result'>
 }) {
+  const verification = row.sandbox?.verification
+  const comparison = row.verification_result?.comparison
+  const comparisonText = comparison === 'failure_to_pass' ? 'Baseline failed; candidate passed.'
+    : comparison === 'regression' ? 'Regression: baseline passed; candidate failed.'
+      : comparison === 'both_passed' ? 'Both baseline and candidate passed.'
+        : comparison === 'both_failed' ? 'Both baseline and candidate failed.'
+          : 'No complete comparison was verified.'
   const staticReview = row.sandbox?.coding?.execution === 'static_review_only' || row.sandbox?.coding?.execution === 'static_batch_review_only'
   return (
     <section className="receipt stack" aria-label="Check receipt">
@@ -105,7 +114,9 @@ export function Receipt({
         <Status value={row.status} />
       </div>
       <p>
-        {staticReview
+        {verification
+          ? 'Independent test process evidence only. This is not proof of correctness. Nothing was applied.'
+          : staticReview
           ? row.review
             ? 'Python syntax checked. Test status is not run. Review the proposed patch and run your tests separately.'
             : 'Static review did not produce a patch. Project code and tests stayed unexecuted.'
@@ -118,7 +129,27 @@ export function Receipt({
               : 'Git metadata only. No project tests were run.'}
       </p>
       {row.reason && <p className="notice">{row.reason}</p>}
-      {row.checks.map((check) => (
+      {verification && (
+        <section className="stack" aria-label="Independent test comparison">
+          <h4>{comparisonText}</h4>
+          {row.verification_result?.runs.map(run => (
+            <div key={run.phase} className="panel stack" aria-label={run.phase + ' evidence'}>
+              <div className="spread"><strong>{run.phase === 'baseline' ? 'Committed baseline' : 'Reviewed candidate'}</strong>
+                <Status value={run.status} /></div>
+              {run.reason && <p>{run.reason}</p>}
+              <Facts rows={{
+                'Pytest exit': run.exit_code === null ? 'Unconfirmed' : String(run.exit_code),
+                'Container cleanup': run.cleanup,
+                'Isolation configuration': run.isolation_config_verified ? 'Verified' : 'Unconfirmed',
+                'Archive SHA-256': run.archive_sha256,
+                'Container ID': run.container_id,
+              }} />
+            </div>
+          ))}
+          <p>Original review: {verification.manifest.review_task_id}</p>
+        </section>
+      )}
+      {!verification && row.checks.map((check) => (
         <div className="spread check" key={check.name}>
           <code>{check.name}</code>
           <Status value={'exit ' + check.exit_code} />

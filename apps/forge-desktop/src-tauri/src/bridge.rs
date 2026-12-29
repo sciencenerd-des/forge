@@ -263,6 +263,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn candidate_verification_uses_existing_keyless_task_operations() {
+        let session = Uuid::from_u128(1);
+        let task = Uuid::from_u128(2);
+        let source = Uuid::from_u128(3);
+        let body = serde_json::json!({
+            "id": task, "action": "sandbox.verify_strata_batch.v1", "source_review_id": source
+        });
+        let create = Request::CreateTask {
+            session,
+            body: body.clone(),
+        }
+        .route()
+        .unwrap();
+        assert_eq!(create.path, format!("/inbox/sessions/{session}/tasks"));
+        assert_eq!(create.method, Method::POST);
+        assert_eq!(create.body, Some(body));
+        assert!(create.provider.is_none());
+        for (operation, suffix) in [
+            (TaskOperation::Run, "run"),
+            (TaskOperation::Cancel, "cancel"),
+            (TaskOperation::Recover, "recover"),
+        ] {
+            let route = Request::Task {
+                session,
+                task,
+                operation,
+                body: Value::Null,
+                provider: None,
+            }
+            .route()
+            .unwrap();
+            assert_eq!(
+                route.path,
+                format!("/inbox/sessions/{session}/tasks/{task}/{suffix}")
+            );
+            assert!(route.provider.is_none());
+        }
+        assert!(Request::Task {
+            session,
+            task,
+            operation: TaskOperation::Run,
+            body: Value::Null,
+            provider: Some(Provider::Strata)
+        }
+        .route()
+        .is_err());
+    }
+
+    #[test]
     fn request_is_an_operation_not_a_url_or_legacy_run() {
         for invalid in [
             r#"{"op":"projects","url":"https://invalid.test"}"#,

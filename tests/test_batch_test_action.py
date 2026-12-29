@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from pathlib import Path
+from threading import Event, Thread
 from uuid import uuid4
 
+import httpx
 import pytest
+import uvicorn
 from sqlalchemy import update
 from test_inbox import HEADERS
 from test_inbox import setup_inbox as setup_inbox
@@ -16,13 +22,13 @@ from test_strata_batch import FILES, KEY, create
 from test_strata_batch import project as project
 from test_strata_batch import provider as provider
 
+from forge_pge.control_plane import api, inbox
 from forge_pge.control_plane import batch_test_runner as gate
-from forge_pge.control_plane import inbox
 from forge_pge.control_plane import review_artifact as review
 
 
 @pytest.fixture
-def source_review(project, provider):
+def eligible_project(project):
     client, repo = project
     (repo / "outside.py").unlink()
     (repo / "calc.py").write_text(FILES["calc.py"])
@@ -33,6 +39,12 @@ def source_review(project, provider):
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                     "commit", "-qm", "eligible independent tests"], cwd=repo, check=True)
+    return client, repo
+
+
+@pytest.fixture
+def source_review(eligible_project, provider):
+    client, repo = eligible_project
     route, endpoint, body, row = create(client, provider)
     result = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
     assert result.is_success, result.text
@@ -205,3 +217,86 @@ def test_review_payload_tampering_prevents_claim(source_review, scripted):
     assert client.get(route).status_code == 401
     events = client.get(route.removesuffix("/tasks") + "/events", headers=HEADERS).json()["events"]
     assert [e["kind"] for e in events if e["task_id"] == task["id"]] == ["approved", "requested"]
+
+
+@pytest.mark.skipif(os.getenv("FORGE_VERIFY_BROWSER") != "1", reason="requires trusted Docker and Chrome")
+def test_batch_verification_browser(source_review, setup_inbox, provider, monkeypatch):
+    _, repo, _, source = source_review
+    _, engine, _ = setup_inbox
+    api.ApprovalRecord.__table__.create(engine, checkfirst=True)
+    monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
+    monkeypatch.setattr(api, "list_project_snapshots", lambda: [
+        dict(id="fixture", name="Verification exercise", repo_path=str(repo))])
+    monkeypatch.setattr(api, "list_runtime_snapshots", lambda: [])
+    monkeypatch.setattr(api, "get_config_snapshot", lambda: {})
+    monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
+        control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(32)
+        server = uvicorn.Server(uvicorn.Config(api.app, lifespan="off", log_level="error"))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            subprocess.run(["node", "tests/batch-verification.mjs"], cwd=Path(__file__).parents[1] / "web",
+                           env={**os.environ, "FORGE_CONTROL_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
+                                "FORGE_TEST_SESSION": source["session_id"], "FORGE_SOURCE_REVIEW": source["id"]},
+                           check=True, timeout=260)
+        finally:
+            server.should_exit = True
+            worker.join(5)
+    assert len(provider["generations"]) == 1
+
+
+@pytest.mark.skipif(os.getenv("FORGE_VERIFY_SIDECAR") != "1", reason="requires installed wheel and trusted Docker")
+def test_batch_verification_installed_sidecar(eligible_project, provider):
+    _, repo = eligible_project
+    state = repo.parent / "verify-state"
+    state.mkdir(mode=0o700)
+    ready = repo.parent / "verify-ready.json"
+    config = repo.parent / "verify-config.json"
+    config.write_text(json.dumps({"python": sys.executable, "projects": [
+        {"id": "fixture", "name": "Verification exercise", "checkout": str(repo)}]}))
+    token = uuid4().hex + uuid4().hex
+    headers = {"Authorization": "Bearer " + token}
+    env = {**os.environ, "FORGE_HOME": str(state), "FORGE_CONTROL_TOKEN": token,
+           "FORGE_DESKTOP_CONFIG": str(config), "FORGE_DESKTOP_READY": str(ready)}
+    revision = os.getenv("FORGE_DESKTOP_BUILD_REVISION")
+    if revision:
+        env["FORGE_DESKTOP_EXPECTED_REVISION"] = revision
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-m", "forge_pge.control_plane.desktop"],
+                            env=env, cwd=state, stdin=subprocess.PIPE)
+    try:
+        end = time.monotonic() + 20
+        while not ready.is_file() and time.monotonic() < end:
+            assert proc.poll() is None
+            time.sleep(0.05)
+        marker = json.loads(ready.read_text())
+        assert marker["pid"] == proc.pid
+        with httpx.Client(base_url=f"http://127.0.0.1:{marker['port']}", timeout=200, trust_env=False) as client:
+            assert client.get("/inbox/sessions").status_code == 401
+            assert client.get("/runtime/config", headers=headers).json()["runtime_profile"]["kind"] == "desktop-only"
+            route, endpoint, body, source = create(client, provider, auth=headers)
+            review_result = client.post(endpoint + "/code", headers={**headers, "X-Forge-Strata": KEY}, json=body)
+            assert review_result.is_success and review_result.json()["receipt"]["status"] == "review_ready"
+            payload = {"id": str(uuid4()), "action": gate.ACTION, "source_review_id": source["id"]}
+            task = client.post(route, headers=headers, json=payload)
+            assert task.is_success, task.text
+            task = task.json()
+            url = route + "/" + task["id"]
+            decision = {"digest": task["digest"]}
+            assert client.post(url + "/run", headers=headers, json=decision).status_code == 409
+            assert client.post(url + "/decision", headers=headers, json={**decision, "approved": True}).is_success
+            result = client.post(url + "/run", headers=headers, json=decision)
+            assert result.is_success, result.text
+            saved = result.json()
+            assert saved["receipt"]["verification_result"]["comparison"] == "failure_to_pass"
+            assert client.post(url + "/run", headers=headers, json=decision).json() == saved
+            assert client.get(route, headers=headers).json()[0] == saved
+        proc.stdin.close()
+        assert proc.wait(timeout=8) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert len(provider["generations"]) == 1

@@ -22,6 +22,7 @@ import {
   taskName,
   taskState,
   testAction,
+  verificationAction,
   useOperation,
   type Feed,
   type Goal,
@@ -41,6 +42,7 @@ const actions = [
   { id: codingAction, name: 'Python coding', note: 'Unsloth with Docker tests', icon: CodeXml },
   { id: strataAction, name: 'Strata review', note: 'Static patch without Docker', icon: ShieldCheck },
   { id: strataBatchAction, name: 'Strata batch review', note: 'Two or three approved Python files', icon: ShieldCheck },
+  { id: verificationAction, name: 'Verify reviewed candidate', note: 'Compare baseline and candidate offline', icon: FlaskConical },
 ] as const
 
 interface Props {
@@ -67,11 +69,18 @@ export default function Goals({
   const [title, setTitle] = useState('')
   const [action, setAction] = useState<InboxAction>(gitAction)
   const [model, setModel] = useState('')
+  const [sourceReview, setSourceReview] = useState('')
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 30000)
+    return () => window.clearInterval(timer)
+  }, [])
   const [modulePath, setModulePath] = useState('')
   const [effort, setEffort] = useState('low')
   const [strataEndpoint, setStrataEndpoint] = useState('http://127.0.0.1:8080/v1')
   const batchReview = action === strataBatchAction
   const staticReview = action === strataAction || batchReview
+  const verification = action === verificationAction
   const paths = modulePath.split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
   const validPaths = paths.length >= 2 && paths.length <= 3 && paths.every((path) => path.length <= 150 && path.endsWith(".py")) && new Set(paths.map((path) => path.toLowerCase())).size === paths.length
   const muse = /^unsloth\/Muse-Glimmer-1\.5-30B-GGUF(:|$)/.test(model.trim())
@@ -91,6 +100,19 @@ export default function Goals({
   const eligible = projects.filter((p) => p.repo_path)
   const selected = goal?.project_id ?? (project || (eligible.length === 1 ? eligible[0].id : ''))
   const checkout = eligible.find((p) => p.id === selected)
+  // Retention is not guaranteed merely by the review receipt. Only present
+  // plausible scoped reviews; the backend rechecks actual payload and expiry.
+  const sources = (goal?.tasks ?? []).filter(task =>
+    task.action === strataBatchAction && task.session_id === goal?.id &&
+    task.project_id === goal?.project_id && task.state === 'complete' &&
+    task.receipt?.status === 'review_ready' &&
+    task.sandbox?.coding?.candidate_retention === 'private_sqlite_candidate_24h_v1' &&
+    !!task.sandbox.coding.targets?.every(p =>
+      /^[a-z][a-z0-9_]{0,39}\.py$/.test(p) &&
+      !['conftest.py', 'pytest.py', 'sitecustomize.py', 'usercustomize.py'].includes(p)) &&
+    clock < Date.parse(task.completed_at ?? '') + 24 * 60 * 60 * 1000
+  )
+  const sourceSelected = sources.some(task => task.id === sourceReview)
   const name = (id: string) => projects.find((p) => p.id === id)?.name ?? id
   const filtered = goals.data?.filter((g) =>
     (g.title + ' ' + name(g.project_id)).toLowerCase().includes(query.trim().toLowerCase()),
@@ -114,9 +136,10 @@ export default function Goals({
       }
       try {
         if (!draftOnly) {
-          const key = JSON.stringify([session.id, action, options])
+          const taskOptions = verification ? { source_review_id: sourceReview } : options
+          const key = JSON.stringify([session.id, action, taskOptions])
           if (taskRequest.current?.key !== key) taskRequest.current = { key, id: newRequestId() }
-          await api.createInboxTask(session.id, taskRequest.current.id, action, options)
+          await api.createInboxTask(session.id, taskRequest.current.id, action, taskOptions)
           taskRequest.current = undefined
         }
       } finally {
@@ -136,6 +159,7 @@ export default function Goals({
     )
   const blocked =
     disabled || operation.busy || !checkout || (!goal && !title.trim()) || !!goal?.unavailable
+    || (verification && (!goal || !sourceSelected))
   const composer = (
     <form
       className="panel composer stack"
@@ -164,7 +188,7 @@ export default function Goals({
       )}
       <fieldset className="choices" disabled={operation.busy}>
         <legend className="sr-only">Choose a task</legend>
-        {actions.map(({ id, name, note, icon: Icon }) => (
+        {actions.filter(({ id }) => id !== verificationAction || !!goal).map(({ id, name, note, icon: Icon }) => (
           <label key={id}>
             <span className="tile">
               <Icon />
@@ -183,6 +207,24 @@ export default function Goals({
           </label>
         ))}
       </fieldset>
+      {verification && (
+        <div className="stack">
+          <p>Select a retained batch review in this goal. Forge prepares a separate approved test scope
+            with committed independent tests and a local Docker image. No model or API key is needed.</p>
+          <label>
+            Source review
+            <select value={sourceSelected ? sourceReview : ''} disabled={operation.busy} required
+              onChange={e => setSourceReview(e.target.value)}>
+              <option value="">Select a reviewed candidate</option>
+              {sources.map(task => <option key={task.id} value={task.id}>
+                {task.sandbox?.coding?.targets?.join(', ')} · {date(task.completed_at ?? '')}
+              </option>)}
+            </select>
+          </label>
+          {!sources.length && <p>No recent eligible batch review in this goal. Run a new batch review first.</p>}
+          <p>Availability, exact source and expiry are checked by the runtime. Nothing runs until you separately approve and launch.</p>
+        </div>
+      )}
       {options && (
         <div className="stack">
           <p>
@@ -430,6 +472,9 @@ export function Task({
   const [pending, setPending] = useState<Transition>()
   const { session_id, id, digest, sandbox, state, receipt } = task
   const coding = sandbox?.coding
+  const verification = task.action === verificationAction
+  const verificationScope = sandbox?.verification
+  const manifest = verificationScope?.manifest
   const batchReview = task.action === strataBatchAction
   const staticReview = task.action === strataAction || batchReview
   const provider = staticReview ? 'strata' : 'unsloth'
@@ -438,7 +483,13 @@ export function Task({
   const cancellation = useOperation()
   const supported =
     ((task.action === gitAction && !sandbox) ||
-      (task.action === testAction && !!sandbox && !coding) ||
+      (task.action === testAction && !!sandbox && !coding && !verificationScope) ||
+      (verification && !!verificationScope && !coding && verificationScope.action === verificationAction &&
+        verificationScope.run_id === id && manifest?.session_id === session_id &&
+        manifest?.project_id === task.project_id && manifest.review_task_id !== id &&
+        verificationScope.expires_at === task.expires_at && verificationScope.image_id === sandbox?.image_id &&
+        manifest.commit === sandbox?.commit && manifest.baseline_sha256 === sandbox?.archive_sha256 &&
+        verificationScope.runner_sha256 === sandbox?.runner_sha256) ||
       ((task.action === codingAction || staticReview) &&
         coding?.run_id === id &&
         coding.goal_id === session_id &&
@@ -496,6 +547,15 @@ export function Task({
               'Run ID': coding.run_id,
             }
           : {}),
+        ...(verification && manifest ? {
+          'Source review ID': manifest.review_task_id,
+          'Reviewed files': manifest.targets.join(', '),
+          'Original review approval SHA-256': manifest.review_approval_digest,
+          'Original review receipt SHA-256': manifest.review_receipt_sha256,
+          'Original reviewed candidate SHA-256': manifest.review_candidate_sha256,
+          'Independent tests SHA-256': manifest.tests_sha256,
+          'Full candidate SHA-256': manifest.candidate_sha256 + ' · ' + manifest.candidate_bytes + ' bytes',
+        } : {}),
         Checkout: task.checkout,
         ...(sandbox
           ? {
@@ -538,7 +598,9 @@ export function Task({
         <>
           {active && (
             <p>
-              {batchReview
+              {verification
+                ? 'Compare the exact committed baseline and reviewed candidate in two fresh offline Docker containers. Independent committed tests stay unchanged. No model call, API key, host execution or automatic application.'
+                : batchReview
                 ? 'Strata receives the goal and only the approved pinned files. Every proposed edit must pass; no partial patch or test result is published.'
                 : staticReview
                 ? 'Strata receives the goal and one pinned file. Forge returns a static patch for you to review and test.'
@@ -612,7 +674,9 @@ export function Task({
                   onClick={() => change('approve')}
                 >
                   Approve{' '}
-                  {batchReview
+                  {verification
+                    ? 'candidate verification'
+                    : batchReview
                     ? 'Strata batch review'
                     : staticReview
                     ? 'Strata review'
@@ -644,14 +708,14 @@ export function Task({
                   onClick={() => change('run')}
                 >
                   Run approved{' '}
-                  {staticReview ? 'review' : coding ? 'coding task' : sandbox ? 'test' : 'check'}
+                  {verification ? 'verification' : staticReview ? 'review' : coding ? 'coding task' : sandbox ? 'test' : 'check'}
                 </button>
                 <button disabled={busy || disabled} onClick={() => change('revoke')}>
                   Revoke approval
                 </button>
               </>
             )}
-            {state === 'checking' && coding && !task.recoverable && (
+            {state === 'checking' && (coding || verification) && !task.recoverable && (
               <button
                 disabled={cancellation.busy || disabled}
                 onClick={() =>

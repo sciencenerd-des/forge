@@ -7,6 +7,7 @@ export const strataAction = 'review.strata_python.v1'
 export const strataBatchAction = 'review.strata_python_batch.v1'
 export const codingAction = 'sandbox.coding_goal.v1'
 export const testAction = 'sandbox.pytest_tests.v1'
+export const verificationAction = 'sandbox.verify_strata_batch.v1'
 export function newRequestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   // Some system WebViews expose getRandomValues without randomUUID on
@@ -33,7 +34,9 @@ export const taskName = (task: InboxTask) =>
           ? 'Strata review'
           : task.action === strataBatchAction
             ? 'Strata batch review'
-            : 'Unsupported action'
+            : task.action === verificationAction
+              ? 'Verify reviewed candidate'
+              : 'Unsupported action'
 export function taskState(task: InboxTask) {
   return task.receipt?.status ?? (task.state === 'complete' ? 'Receipt unavailable' : task.state)
 }

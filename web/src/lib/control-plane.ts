@@ -72,7 +72,7 @@ export interface InboxEventPage {
   older_before: number | null
 }
 
-export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1' | 'review.strata_python_batch.v1'
+export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1' | 'review.strata_python_batch.v1' | 'sandbox.verify_strata_batch.v1'
 
 export interface CodingPreflight {
   digest: string
@@ -88,6 +88,54 @@ export interface CodingOptions {
   targets?: string[]
   reasoning: string | null
   endpoint?: string
+}
+
+export interface VerificationOptions {
+  source_review_id: string
+}
+
+export interface VerificationScope {
+  action: 'sandbox.verify_strata_batch.v1'
+  run_id: string
+  expires_at: string
+  manifest: {
+    review_task_id: string
+    session_id: string
+    project_id: string
+    commit: string
+    review_approval_digest: string
+    review_receipt_sha256: string
+    review_candidate_sha256: string
+    review_patch_sha256: string
+    baseline_sha256: string
+    candidate_sha256: string
+    candidate_bytes: number
+    targets: string[]
+    tests_sha256: string
+    contract_sha256: string
+    limits: Record<string, number>
+  }
+  baseline_bytes: number
+  image_id: string
+  command: string
+  runner_sha256: string
+  limits: Record<string, number>
+}
+
+export interface VerificationResult {
+  scope_digest: string
+  applied: false
+  comparison?: 'failure_to_pass' | 'regression' | 'both_passed' | 'both_failed' | null
+  runs: {
+    phase: 'baseline' | 'candidate'
+    status: 'passed' | 'failed' | 'blocked' | 'timeout' | 'no_tests' | 'test_error' | 'invalid'
+    reason: string | null
+    exit_code: number | null
+    container_id: string | null
+    cleanup: 'removed' | 'unconfirmed' | 'not_attempted'
+    archive_sha256?: string | null
+    isolation_config_verified?: boolean | null
+  }[]
 }
 
 interface CodingScope extends CodingOptions {
@@ -125,6 +173,7 @@ interface CodingReview {
 }
 export interface SandboxScope {
   coding?: CodingScope | null
+  verification?: VerificationScope | null
   commit: string
   archive_sha256: string
   archive_bytes: number
@@ -147,7 +196,7 @@ export interface InboxTask {
   decided_at: string | null
   revoked_at: string | null
   completed_at: string | null
-  receipt: (WatchReceipt & { review?: CodingReview; sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
+  receipt: (WatchReceipt & { review?: CodingReview; verification_result?: VerificationResult; sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
   sandbox: SandboxScope | null
   claimed_at: string | null
   recover_after: string | null
@@ -328,7 +377,7 @@ export class ControlPlaneClient {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/events`)
   }
 
-  createInboxTask(sessionId: string, id: string, action: InboxAction, options?: CodingOptions): Promise<InboxTask> {
+  createInboxTask(sessionId: string, id: string, action: InboxAction, options?: CodingOptions | VerificationOptions): Promise<InboxTask> {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id, action, ...options }) })
   }
 
@@ -391,7 +440,8 @@ export class ControlPlaneClient {
       : path.endsWith('/preflight')
         ? 40000
         : path.endsWith('/run')
-            || path.includes('/local-model')
+          ? 200000
+          : path.includes('/local-model')
             || (isPost && (path.endsWith('/tasks') || path.endsWith('/check') || path === '/runtime/runs/start'))
           ? 125000
           : 15000
