@@ -113,3 +113,82 @@ def test_desktop_pair_rejects_duplicate_entries_and_extra_keys(tmp_path):
         zf.writestr(mod.BUILD_ENTRY, json.dumps({"revision": "a" * 40, "protocol": 1}))
     manifest = mod.paired_manifest(tmp_path)
     assert manifest["protocol"] == 1 and manifest["revision"] == "a" * 40
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"revision":"' + b"a" * 40 + b'","revision":"' + b"a" * 40 + b'","protocol":1}',
+        b'{"revision":"' + b"a" * 40 + b'","protocol":2,"protocol":1}',
+        b'{"revision":"' + b"a" * 40 + b'","protocol":1}' + b" " * 1024,
+        b'["revision","protocol"]',
+        ('{"revision":"' + "a" * 40 + '","protocol":1}').encode("utf-16"),
+    ],
+)
+def test_runtime_and_packager_reject_same_invalid_identity(tmp_path, monkeypatch, raw):
+    import importlib.util
+    from pathlib import Path
+    from zipfile import ZipFile
+
+    from forge_pge.control_plane import desktop_contract
+
+    build = tmp_path / "_desktop_build.json"
+    build.write_bytes(raw)
+    monkeypatch.setattr(desktop_contract, "_BUILD", build)
+    with pytest.raises(RuntimeError, match="Invalid desktop build identity"):
+        desktop_contract.build_identity()
+
+    script = Path(__file__).resolve().parents[1] / "scripts/desktop_pair.py"
+    spec = importlib.util.spec_from_file_location("desktop_pair", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    (tmp_path / mod.APP).write_bytes(b"zip")
+    wheel = tmp_path / "forge_pge_desktop_runtime-0.1.0-py3-none-any.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr(mod.BUILD_ENTRY, raw)
+    with pytest.raises(ValueError):
+        mod.paired_manifest(tmp_path)
+
+
+def test_build_identity_reads_one_extra_byte_and_preserves_missing_source_mode(tmp_path, monkeypatch):
+    import json
+
+    from forge_pge.control_plane import desktop_contract
+
+    build = tmp_path / "_desktop_build.json"
+    monkeypatch.setattr(desktop_contract, "_BUILD", build)
+    assert desktop_contract.build_identity() == {"revision": None, "protocol": 1}
+    value = {"revision": "a" * 40, "protocol": 1}
+    raw = json.dumps(value).encode().ljust(1024)
+    build.write_bytes(raw)
+    assert desktop_contract.build_identity() == value
+    build.write_bytes(raw + b" ")
+    with pytest.raises(RuntimeError, match="Invalid desktop build identity"):
+        desktop_contract.build_identity()
+
+
+def test_build_identity_does_not_read_an_unbounded_file(monkeypatch):
+    from io import BytesIO
+
+    from forge_pge.control_plane import desktop_contract
+
+    reads = []
+
+    class TrackedStream(BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    class OversizeIdentity:
+        def is_file(self):
+            return True
+
+        def open(self, mode):
+            assert mode == "rb"
+            return TrackedStream(b" " * 4096)
+
+    monkeypatch.setattr(desktop_contract, "_BUILD", OversizeIdentity())
+    with pytest.raises(RuntimeError, match="Invalid desktop build identity"):
+        desktop_contract.build_identity()
+    assert reads == [1025]
