@@ -86,6 +86,8 @@ def contract_client(tmp_path, monkeypatch):
 
     api.app.dependency_overrides[api.get_db] = override_db
     monkeypatch.setattr(api, "create_schema", lambda: None)
+    # Contract tests isolate storage; do not query an unrelated default DB.
+    monkeypatch.setattr(api, "maintain_private_candidates", lambda: None)
     monkeypatch.setattr(
         api,
         "list_runtime_snapshots",

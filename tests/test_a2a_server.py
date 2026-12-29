@@ -6,6 +6,8 @@ def test_agent_card_is_public_and_rpc_is_protected(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-token")
     from forge_pge.control_plane.api import app
     monkeypatch.setattr("forge_pge.control_plane.api.create_schema", lambda: None)
+    # These route tests deliberately have no control-plane schema.
+    monkeypatch.setattr("forge_pge.control_plane.api.maintain_private_candidates", lambda: None)
 
     with TestClient(app) as client:
         card = client.get("/.well-known/agent-card.json")
@@ -30,6 +32,8 @@ def test_rpc_errors_are_json_rpc_shaped(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-token")
     from forge_pge.control_plane.api import app
     monkeypatch.setattr("forge_pge.control_plane.api.create_schema", lambda: None)
+    # These route tests deliberately have no control-plane schema.
+    monkeypatch.setattr("forge_pge.control_plane.api.maintain_private_candidates", lambda: None)
 
     with TestClient(app) as client:
         response = client.post("/a2a", headers={"Authorization": "Bearer test-token"}, json={"jsonrpc": "2.0", "id": 1, "method": "unknown"})

@@ -494,3 +494,29 @@ def test_legacy_approval_does_not_silently_authorize_retention(project, provider
     assert result.is_success and result.json()["receipt"]["status"] == "review_ready"
     with inbox.SessionLocal() as db:
         assert db.get(inbox.InboxCandidate, row["id"]) is None
+
+
+def test_candidate_schema_added_to_preexisting_control_db(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.orm import sessionmaker
+
+    from forge_pge.control_plane import database
+
+    path = tmp_path / "previous-control.db"
+    engine = create_engine("sqlite:///" + str(path))
+    try:
+        inbox.Base.metadata.create_all(engine, tables=[
+            inbox.InboxSession.__table__, inbox.InboxTask.__table__,
+            inbox.SandboxJob.__table__, inbox.InboxEvent.__table__,
+        ])
+        path.chmod(0o600)
+        monkeypatch.setattr(database, "engine", engine)
+        monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
+        assert "inbox_private_candidates" not in inspect(engine).get_table_names()
+        database.create_schema()
+        inbox.maintain_private_candidates()
+        assert "inbox_private_candidates" in inspect(engine).get_table_names()
+        with inbox.SessionLocal() as db:
+            assert not db.scalars(select(inbox.InboxCandidate)).all()
+    finally:
+        engine.dispose()

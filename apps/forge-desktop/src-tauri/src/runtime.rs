@@ -432,7 +432,10 @@ mod tests {
         )
         .unwrap();
         let failure = runtime.start_child(Duration::from_millis(200)).unwrap_err();
-        assert!(failure.starts_with("Runtime version or profile mismatch."));
+        assert!(
+            failure.starts_with("Runtime version or profile mismatch."),
+            "Unexpected sanitized startup failure: {failure}"
+        );
         assert!(!root.join("state/unexpected-launch").exists());
         assert!(!root.join("state/control.db").exists());
         assert!(runtime.service().is_none());
