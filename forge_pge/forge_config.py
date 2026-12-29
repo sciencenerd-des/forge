@@ -141,6 +141,13 @@ def provider_for(role: str = "general") -> dict:
     ``PGE_EXECUTOR_MODEL`` > ``LLM_MODEL`` > built-in default; and
     ``FORGE_EXECUTOR_BASE_URL`` > ``FORGE_LLM_BASE_URL`` > built-in default.
     """
+    from forge_pge.forge_runtime.local_provider import BASE_URL, active_local_provider
+    binding = active_local_provider()
+    if binding is not None:
+        # Credential is held exclusively by strict transport; legacy helpers
+        # cannot inherit a cloud API key through this profile.
+        return {"model": binding.model_id, "base_url": BASE_URL, "api_key": "not-needed",
+                "timeout": binding.timeout, "max_retries": 0}
     profile = resolve(role, {
         "model": os.getenv("LLM_MODEL", DEFAULT_MODEL),
         "base_url": os.getenv("FORGE_LLM_BASE_URL", os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)),
@@ -157,6 +164,9 @@ def provider_for(role: str = "general") -> dict:
 
 def llm_dialect(role: str = "general") -> str:
     """Return the wire dialect for a role's resolved provider."""
+    from forge_pge.forge_runtime.local_provider import active_local_provider
+    if active_local_provider() is not None:
+        return "openai"
     upper = role.upper()
     forced = os.getenv(f"FORGE_{upper}_DIALECT") or os.getenv("FORGE_LLM_DIALECT")
     if forced:
@@ -169,6 +179,9 @@ def llm_dialect(role: str = "general") -> str:
 
 def embedding_provider() -> dict:
     """Resolve optional embedding configuration without blocking core memory."""
+    from forge_pge.forge_runtime.local_provider import BASE_URL, active_local_provider
+    if active_local_provider() is not None:
+        return {"enabled": False, "base_url": BASE_URL, "model": "", "api_key": "not-needed", "timeout": 1}
     return {
         "enabled": os.getenv("FORGE_EMBED_ENABLED", "true").lower() in {"1", "true", "yes", "on"},
         "base_url": os.getenv("FORGE_EMBED_BASE_URL", provider_for("general")["base_url"]).rstrip("/"),

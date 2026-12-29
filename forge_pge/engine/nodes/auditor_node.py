@@ -20,7 +20,7 @@ from forge_pge.app.database import SessionLocal
 from forge_pge.app.services import MemoryService
 from forge_pge.app.models import (ForgeFileChange, ForgeGoal, ForgeMemoryItem,
                         ForgeTask, ForgeTestRun)
-from forge_pge.engine.runtime import active_goal_query, project_workspace
+from forge_pge.engine.runtime import active_goal_query, project_workspace, state_goal
 
 _AUDIT_MARK = "|| VERIFY:"
 _WEB_DOCS_DB = Path(__file__).resolve().parents[3] / "tools_db" / "tool_docs.db"
@@ -61,7 +61,7 @@ def build_dynamic_audit_context(project_id: str, test_results: list | None = Non
     state = state or {}
     db = SessionLocal()
     try:
-        goal = active_goal_query(db, project_id)
+        goal = state_goal(db, state) if state.get("bound_goal_id") else active_goal_query(db, project_id)
         task = (db.query(ForgeTask).filter(
             ForgeTask.project_id == project_id,
             ForgeTask.goal_id == goal.id if goal else False,
@@ -158,9 +158,9 @@ def build_dynamic_audit_context(project_id: str, test_results: list | None = Non
         db.close()
 
 
-def load_audit_tests(db, project_id: str) -> list:
+def load_audit_tests(db, project_id: str, goal_id: str | None = None) -> list:
     """Latest persisted evaluator test list for a project ([] if none)."""
-    goal = active_goal_query(db, project_id)
+    goal = active_goal_query(db, project_id, goal_id)
     if not goal:
         return []
     row = (db.query(ForgeMemoryItem)
@@ -177,12 +177,12 @@ def load_audit_tests(db, project_id: str) -> list:
         return []
 
 
-def contract_in_force(db, project_id: str) -> bool:
-    g = active_goal_query(db, project_id)
+def contract_in_force(db, project_id: str, goal_id: str | None = None) -> bool:
+    g = active_goal_query(db, project_id, goal_id)
     if not g:
         return False
     has_criteria = any(_AUDIT_MARK in (c or "") for c in (g.success_criteria or []))
-    return has_criteria and bool(load_audit_tests(db, project_id))
+    return has_criteria and bool(load_audit_tests(db, project_id, goal_id))
 
 
 def _contract_poisoned(db, project_id: str, goal) -> bool:
@@ -192,7 +192,7 @@ def _contract_poisoned(db, project_id: str, goal) -> bool:
     unsatisfiable contract, or the loop deadlocks forever (the brooklyn 2-day
     hang). When poisoned we retire the bad tests so a fresh (template) contract
     regenerates."""
-    tests = load_audit_tests(db, project_id)
+    tests = load_audit_tests(db, project_id, goal.id)
     if not tests:
         return False
     try:
@@ -228,12 +228,12 @@ def auditor_node(state: AgentState) -> Dict:
     project_id = state.get("project_id")
     db = SessionLocal()
     try:
-        db_goal = active_goal_query(db, project_id)
+        db_goal = state_goal(db, state)
         if not db_goal:
             print("🛡️  Auditor: no goal yet — nothing to audit.")
             return {}
 
-        if contract_in_force(db, project_id) and not os.getenv("PGE_FORCE_AUDIT"):
+        if contract_in_force(db, project_id, state.get("bound_goal_id")) and not os.getenv("PGE_FORCE_AUDIT"):
             if _contract_poisoned(db, project_id, db_goal):
                 # Provably-garbage immutable contract — retire it and fall
                 # through to regenerate a clean (template) contract.
@@ -378,6 +378,8 @@ def auditor_node(state: AgentState) -> Dict:
                     priority=db_goal.priority)
         return {"goal": goal}
     except Exception as e:
+        if state.get("bound_goal_id"):
+            raise
         print(f"🛡️  Auditor node error (loop continues without new contract): {e}")
         return {}
     finally:

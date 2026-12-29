@@ -13,6 +13,12 @@ from openai import OpenAI
 from forge_pge import forge_config
 from forge_pge.app.database import SessionLocal
 from forge_pge.app.services import MemoryService
+from forge_pge.forge_runtime.local_provider import (
+    LocalProviderError,
+    active_local_provider,
+    strict_chat,
+)
+from forge_pge.forge_runtime.tool_catalog import model_tool_names
 
 PLANNER_SCHEMA = {
     "type": "json_schema", "json_schema": {"name": "planner_output", "strict": True,
@@ -29,7 +35,7 @@ EVALUATOR_SCHEMA = {
         "required": ["decision", "task_completed", "reason", "missing_items"]}}}
 EXECUTOR_SCHEMA = {"type": "json_schema", "json_schema": {"name": "executor_action", "strict": False,
     "schema": {"type": "object", "properties": {"type": {"type": "string", "enum": ["tool_call", "heartbeat"]},
-    "name": {"type": "string", "enum": ["write_file", "read_file", "run_command", "notebook_cell"]},
+    "name": {"type": "string", "enum": model_tool_names()},
     "arguments": {"type": "object"}, "progress_summary": {"type": "string"},
     "next_task_description": {"type": "string"}, "blocker": {"type": ["string", "null"]},
     "resume_instruction": {"type": "string"}}, "required": ["type"]}}}
@@ -78,6 +84,8 @@ def _schema_prompt(schema: dict[str, Any]) -> str:
 
 
 def detect_model(base_url: str, fallback: str) -> str:
+    if active_local_provider() is not None:
+        raise LocalProviderError("Automatic model detection is disabled in explicit local mode")
     try:
         with urllib.request.urlopen(f"{base_url.rstrip('/')}/models", timeout=10) as response:
             for item in json.load(response).get("data", []):
@@ -89,8 +97,14 @@ def detect_model(base_url: str, fallback: str) -> str:
     return fallback
 
 
-@lru_cache(maxsize=32)
 def client_for(role: str = "general") -> OpenAI:
+    if active_local_provider() is not None:
+        raise LocalProviderError("Legacy SDK client unavailable during explicit local binding")
+    return _legacy_client_for(role)
+
+
+@lru_cache(maxsize=32)
+def _legacy_client_for(role: str = "general") -> OpenAI:
     profile = forge_config.provider_for(role)
     model = profile["model"]
     if model == "auto":
@@ -106,7 +120,7 @@ def client_for(role: str = "general") -> OpenAI:
 
 
 def invalidate_clients() -> None:
-    client_for.cache_clear()
+    _legacy_client_for.cache_clear()
 
 
 class LLM:
@@ -115,9 +129,13 @@ class LLM:
 
     @property
     def model(self) -> str:
-        return getattr(client_for(self.role), "_forge_model")
+        binding = active_local_provider()
+        return binding.model_id if binding else getattr(client_for(self.role), "_forge_model")
 
     def _create(self, messages: list[dict[str, Any]], schema: dict[str, Any] | None = None, max_tokens: int = 4096):
+        if active_local_provider() is not None:
+            content = strict_chat(messages, max_tokens=max_tokens, schema=schema)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
         from forge_pge.forge_runtime.usage import record_response_usage
 
         if forge_config.llm_dialect(self.role) == "ollama":
@@ -166,9 +184,9 @@ class LLM:
         return self.generate_chat(messages)[:2500]
 
 
-def mcp_forge_memory_create_checkpoint(project_id: str, summary: str, current_state_json: str, next_actions_json: str) -> str:
+def mcp_forge_memory_create_checkpoint(project_id: str, summary: str, current_state_json: str, next_actions_json: str, *, goal_id: str | None = None) -> str:
     with SessionLocal() as db:
-        checkpoint = MemoryService(db).create_checkpoint(project_id=project_id, summary=summary,
+        checkpoint = MemoryService(db).create_checkpoint(project_id=project_id, goal_id=goal_id, summary=summary,
             current_state=json.loads(current_state_json), next_actions=json.loads(next_actions_json))
         return json.dumps({"status": "success", "checkpoint_id": str(checkpoint.id)})
 

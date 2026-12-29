@@ -62,11 +62,24 @@ def _list_project_snapshots() -> list[dict[str, Any]]:
     """Projects with their newest goal and task progress — for the Projects view."""
     out: list[dict[str, Any]] = []
     with SessionLocal() as db:
-        for project in db.query(ForgeProject).order_by(ForgeProject.created_at.desc()).all():
-            goals = (db.query(ForgeGoal).filter(ForgeGoal.project_id == project.id)
-                     .order_by(ForgeGoal.created_at.desc()).all())
-            tasks = db.query(ForgeTask).filter(ForgeTask.project_id == project.id).all()
-            completed = sum(1 for t in tasks if t.status == "completed")
+        project_rows = db.query(ForgeProject).order_by(ForgeProject.created_at.desc()).all()
+        if not project_rows:
+            return out
+        project_ids = [p.id for p in project_rows]
+        goals_by_project: dict[str, list[Any]] = {pid: [] for pid in project_ids}
+        for g in (db.query(ForgeGoal)
+                  .filter(ForgeGoal.project_id.in_(project_ids))
+                  .order_by(ForgeGoal.created_at.desc()).all()):
+            goals_by_project[g.project_id].append(g)
+        task_counts: dict[str, tuple[int, int]] = {}
+        for pid, status, cnt in (db.query(ForgeTask.project_id, ForgeTask.status, func.count(ForgeTask.id))
+                                 .filter(ForgeTask.project_id.in_(project_ids))
+                                 .group_by(ForgeTask.project_id, ForgeTask.status).all()):
+            total, completed = task_counts.get(pid, (0, 0))
+            task_counts[pid] = (total + cnt, completed + (cnt if status == "completed" else 0))
+        for project in project_rows:
+            goals = goals_by_project.get(project.id, [])
+            task_total, task_completed = task_counts.get(project.id, (0, 0))
             active_goal = next((g for g in goals if g.status == "active"), goals[0] if goals else None)
             out.append({
                 "id": project.id,
@@ -75,8 +88,8 @@ def _list_project_snapshots() -> list[dict[str, Any]]:
                 "goal_count": len(goals),
                 "active_goal": active_goal.title if active_goal else None,
                 "active_goal_status": active_goal.status if active_goal else None,
-                "task_total": len(tasks),
-                "task_completed": completed,
+                "task_total": task_total,
+                "task_completed": task_completed,
             })
     return out
 
@@ -106,24 +119,62 @@ def list_runtime_snapshots() -> list[dict[str, Any]]:
 def _list_runtime_snapshots() -> list[dict[str, Any]]:
     manifests = load_run_state()
     snapshots: list[dict[str, Any]] = []
+    if not manifests:
+        return snapshots
     try:
         with SessionLocal() as db:
-            projects = {row.id: row for row in db.query(ForgeProject).all()}
+            project_ids = list(manifests.keys())
+            projects = {row.id: row for row in db.query(ForgeProject).filter(ForgeProject.id.in_(project_ids)).all()}
+            pinned_goal_ids = [m["goal_id"] for m in manifests.values() if m.get("goal_id")]
+            fallback_project_ids = [pid for pid, m in manifests.items() if not m.get("goal_id")]
+            goals_by_id: dict[str, Any] = {}
+            if pinned_goal_ids:
+                for g in db.query(ForgeGoal).filter(ForgeGoal.id.in_(pinned_goal_ids)).all():
+                    goals_by_id[g.id] = g
+            latest_goal_by_project: dict[str, Any] = {}
+            if fallback_project_ids:
+                for g in (db.query(ForgeGoal)
+                          .filter(ForgeGoal.project_id.in_(fallback_project_ids))
+                          .order_by(ForgeGoal.created_at.desc()).all()):
+                    latest_goal_by_project.setdefault(g.project_id, g)
+            resolved_goals: dict[str, Any] = {}
+            goal_ids: list[str] = []
+            for project_id, manifest in manifests.items():
+                if manifest.get("goal_id"):
+                    g = goals_by_id.get(manifest["goal_id"])
+                    goal = g if g is not None and g.project_id == project_id else None
+                else:
+                    goal = latest_goal_by_project.get(project_id)
+                resolved_goals[project_id] = goal
+                if goal is not None:
+                    goal_ids.append(goal.id)
+            tasks_by_key: dict[tuple[str, str], list[Any]] = {}
+            all_task_ids: list[str] = []
+            if goal_ids:
+                for task in (db.query(ForgeTask)
+                             .filter(ForgeTask.project_id.in_(project_ids), ForgeTask.goal_id.in_(goal_ids))
+                             .order_by(ForgeTask.created_at.asc()).all()):
+                    tasks_by_key.setdefault((task.project_id, task.goal_id), []).append(task)
+                    all_task_ids.append(task.id)
+            file_counts: dict[str, int] = {}
+            test_counts: dict[str, int] = {}
+            if all_task_ids:
+                file_counts = dict(
+                    db.query(ForgeFileChange.task_id, func.count(ForgeFileChange.id))
+                    .filter(ForgeFileChange.task_id.in_(all_task_ids))
+                    .group_by(ForgeFileChange.task_id).all()
+                )
+                test_counts = dict(
+                    db.query(ForgeTestRun.task_id, func.count(ForgeTestRun.id))
+                    .filter(ForgeTestRun.task_id.in_(all_task_ids))
+                    .group_by(ForgeTestRun.task_id).all()
+                )
             for project_id, manifest in manifests.items():
                 project = projects.get(project_id)
-                goal = (db.query(ForgeGoal).filter(ForgeGoal.project_id == project_id)
-                        .order_by(ForgeGoal.created_at.desc()).first())
-                tasks = (db.query(ForgeTask).filter(
-                    ForgeTask.project_id == project_id,
-                    ForgeTask.goal_id == goal.id if goal else False,
-                ).order_by(ForgeTask.created_at.asc()).all()) if goal else []
-                task_ids = [task.id for task in tasks]
-                file_count = test_count = 0
-                if task_ids:
-                    file_count = db.query(func.count(ForgeFileChange.id)).filter(
-                        ForgeFileChange.task_id.in_(task_ids)).scalar() or 0
-                    test_count = db.query(func.count(ForgeTestRun.id)).filter(
-                        ForgeTestRun.task_id.in_(task_ids)).scalar() or 0
+                goal = resolved_goals[project_id]
+                tasks = tasks_by_key.get((project_id, goal.id), []) if goal else []
+                file_count = sum(file_counts.get(t.id, 0) for t in tasks)
+                test_count = sum(test_counts.get(t.id, 0) for t in tasks)
                 snapshots.append(_runtime_snapshot(
                     project_id, manifest, project, goal, tasks, file_count, test_count
                 ))
@@ -148,15 +199,21 @@ def _runtime_snapshot(
     tasks = tasks or []
     active = next((task for task in tasks if task.status == "active"), None)
     status = manifest.get("status", "unknown")
-    if status in {"starting", "running", "launching"} and not process_is_alive(manifest.get("pid")):
+    if manifest.get("goal_id"):
+        if status in {"starting", "running", "launching", "recovering"}:
+            if not process_is_alive(manifest.get("pid")):
+                status = "unknown"
+            elif manifest.get("cancel_requested_at"):
+                status = "cancel_requested"
+    elif status in {"starting", "running", "launching"} and not process_is_alive(manifest.get("pid")):
         status = "stopped"
     log_tail = _tail(manifest.get("log"))
     return {
         "id": manifest.get("run_id"),
         "project_id": project_id,
         "project_name": project.name if project else project_id,
-        "goal_id": goal.id if goal else None,
-        "goal_title": goal.title if goal else manifest.get("invocation", {}).get("goal", "No goal"),
+        "goal_id": goal.id if goal else manifest.get("goal_id"),
+        "goal_title": goal.title if goal else ("Bound goal unavailable" if manifest.get("goal_id") else manifest.get("invocation", {}).get("goal", "No goal")),
         "status": status,
         "current_node": _current_node(log_tail),
         "batch": manifest.get("batch", 0),
@@ -170,7 +227,7 @@ def _runtime_snapshot(
         "file_count": file_count,
         "test_count": test_count,
         "log_tail": log_tail,
-        "model": forge_config.provider_for("executor")["model"],
+        "model": None if manifest.get("goal_id") else forge_config.provider_for("executor")["model"],
     }
 
 

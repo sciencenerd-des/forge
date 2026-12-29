@@ -45,6 +45,9 @@ CODEX_MODEL = os.getenv("PGE_AUDITOR_CODEX_MODEL", "gpt-5.5")
 
 def _codex_chat(prompt: str, timeout: int = 300) -> str:
     """Ask the configured standalone Codex CLI without a Hermes dependency."""
+    from forge_pge.forge_runtime.local_provider import active_local_provider, LocalProviderError
+    if active_local_provider() is not None:
+        raise LocalProviderError("Codex escalation disabled in explicit local mode")
     import subprocess
     command = os.getenv("FORGE_CODEX_COMMAND", "codex")
     r = subprocess.run(
@@ -183,6 +186,9 @@ Return JSON: {{"checklist": [...], "tests": [{{"id": "T1",
 def cloud_chat(messages: list, model: str = None, max_tokens: int = 4000, timeout: int = 240) -> str:
     """Multi-message chat with the primary cloud model (executor escalation).
     Raises on failure — callers fall back to the local model."""
+    from forge_pge.forge_runtime.local_provider import active_local_provider, strict_chat
+    if active_local_provider() is not None:
+        return strict_chat(messages, model_id=model, max_tokens=max_tokens)
     # Default to the first CLOUD entry — the chain is local-first for audits,
     # but escalation explicitly wants the big cloud brain.
     model = model or next((m for m in AUDITOR_MODELS if not m.startswith("lmstudio:")),
@@ -206,6 +212,10 @@ def cloud_chat(messages: list, model: str = None, max_tokens: int = 4000, timeou
 
 
 def _post_chat(model: str, prompt: str, schema=None, max_tokens=6000, timeout=None) -> str:
+    from forge_pge.forge_runtime.local_provider import active_local_provider, strict_chat
+    if active_local_provider() is not None:
+        return strict_chat([{"role": "user", "content": prompt}], model_id=model,
+                           max_tokens=max_tokens, schema=schema)
     if timeout is None:
         # Thinking cloud models need 60-180s for a full contract; 45s caused
         # every run to silently degrade to the weak local auditor.
@@ -421,6 +431,17 @@ def generate_contract(title: str, description: str = "", user_prompt: str = "",
         plan=plan or "(no plan provided)",
         lessons=lessons or "(none recorded yet)",
         stack_hint=stack.get("test_hint") or "(stack not detected — infer from the request)")
+
+    from forge_pge.forge_runtime.local_provider import active_local_provider, LocalProviderError
+    binding = active_local_provider()
+    if binding is not None:
+        # One exact local attempt only. Never enter the cloud/Codex fallback chain.
+        raw = _post_chat(binding.model_id, prompt, schema=CONTRACT_SCHEMA)
+        contract = _parse_contract(raw)
+        if not contract.get("checklist") or not contract.get("tests"):
+            raise LocalProviderError("Local auditor did not produce a usable contract")
+        contract["auditor_model"] = binding.model_id
+        return contract
 
     for model in AUDITOR_MODELS:
         try:
@@ -785,6 +806,9 @@ def web_search_cached(query: str, max_results: int = 4) -> str:
     Returns a compact "title — url\\nsnippet" bundle, or "" on failure.
     Failures are never cached (see research_and_cache's scar directly above).
     """
+    from forge_pge.forge_runtime.local_provider import active_local_provider
+    if active_local_provider() is not None:
+        return ""
     query = (query or "").strip()[:300]
     if not query:
         return ""
@@ -823,6 +847,9 @@ def research_and_cache(goal_text: str, max_terms: int = 4) -> str:
     """Search the web for docs on the goal's technologies, cache them in
     web_docs (keyed research:<term>), return a compact snippet bundle.
     Best-effort: never raises; returns '' on any failure."""
+    from forge_pge.forge_runtime.local_provider import active_local_provider
+    if active_local_provider() is not None:
+        return ""
     try:
         con = _sql2.connect(_WEB_DOCS_DB, timeout=4)
         con.execute("""CREATE TABLE IF NOT EXISTS web_docs (

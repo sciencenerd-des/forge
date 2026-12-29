@@ -231,6 +231,9 @@ contracts/          # JSON schemas for run snapshots + provider profiles
 
 ## Roadmap
 
+The [local-first agent app roadmap](docs/AGENT_APP_ROADMAP.md) maps the next milestones
+and describes `forge tools --json`, the offline typed tool inventory.
+
 A Rust `forge` operator CLI (early code in `experimental/`), multi-tenant auth, and a
 hosted deployment path. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 

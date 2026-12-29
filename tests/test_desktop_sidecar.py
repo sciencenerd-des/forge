@@ -1,0 +1,69 @@
+"""The configured desktop sidecar is a real local process and owns no caller service."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+
+import httpx
+import pytest
+
+
+@pytest.mark.parametrize("state_dir", ["state", "state ?révision#% & @"])
+def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, state_dir):
+    state = tmp_path / state_dir
+    state.mkdir()
+    config = tmp_path / "runtime.json"
+    config.write_text(json.dumps({"python": sys.executable, "projects": [
+        {"id": "fixture", "name": "Fixture", "checkout": str(tmp_path)},
+    ]}))
+    marker = tmp_path / "ready.json"
+    token = "ab" * 32
+    other_database = "sqlite:///" + str(tmp_path / "other.db")
+    env = {**os.environ, "FORGE_HOME": str(state), "FORGE_CONTROL_DATABASE_URL": other_database,
+           "DATABASE_URL": other_database, "FORGE_CONTROL_TOKEN": token,
+           "FORGE_DESKTOP_CONFIG": str(config), "FORGE_DESKTOP_READY": str(marker)}
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-m", "forge_pge.control_plane.desktop"],
+                            env=env, cwd=state, stdin=subprocess.PIPE)
+    assert proc.stdin is not None
+    try:
+        end = time.monotonic() + 15
+        while not marker.exists() and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        assert marker.is_file(), "Desktop sidecar did not publish readiness"
+        ready = json.loads(marker.read_text())
+        assert ready["pid"] == proc.pid and token not in marker.read_text()
+        headers = {"Authorization": "Bearer " + token}
+        with httpx.Client(base_url=f"http://127.0.0.1:{ready['port']}", trust_env=False) as client:
+            assert client.get("/health").status_code == 200
+            assert client.get("/inbox/sessions").status_code == 401
+            assert client.get("/inbox/sessions", headers=headers).json() == []
+            profile = client.get("/runtime/config", headers=headers).json()["runtime_profile"]
+            assert profile["kind"] in {"desktop-only", "full-or-source"}
+            if os.environ.get("FORGE_EXPECT_DESKTOP_ONLY") == "1":
+                assert profile["kind"] == "desktop-only"
+                assert profile["orjson_available"] is False
+                assert profile["version"]
+            created = client.post("/inbox/sessions", headers=headers, json={
+                "id": "80936c0e-0b28-4600-9000-000000000081",
+                "title": "Synthetic sidecar goal", "project_id": "fixture",
+            })
+            assert created.status_code == 201
+            projects = client.get("/runtime/projects", headers=headers).json()
+            assert projects[0]["id"] == "fixture"
+            assert client.post("/runtime/runs/start", headers=headers, json={}).status_code == 404
+            assert client.post("/external-actions", headers=headers, json={}).status_code == 404
+            assert client.get("/providers", headers=headers).status_code == 404
+        proc.stdin.close()
+        assert proc.wait(timeout=8) == 0
+        assert not marker.exists()
+        assert not (tmp_path / "other.db").exists()
+        db_path = state / "control.db"
+        assert db_path.is_file()
+        with sqlite3.connect(db_path) as db:
+            assert db.execute("SELECT title FROM inbox_sessions").fetchone() == ("Synthetic sidecar goal",)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)

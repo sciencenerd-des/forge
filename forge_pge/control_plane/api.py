@@ -4,17 +4,31 @@ import asyncio
 import json
 import secrets
 from contextlib import asynccontextmanager
+from uuid import UUID
+from zoneinfo import ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Security
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, Security
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from forge_pge.forge_runtime.auth import load_or_create_control_token
 
 from .database import SessionLocal, create_schema
+from .inbox import local_key
+from .inbox import router as inbox_router
 from .models import ApprovalRecord, RunEventRecord, RunRecord
+from .repo_watch_local import LocalRequest, LocalResult, inspect_local
+from .repo_watch_schedule import (
+    project_checkout,
+    remove_schedule,
+    run_due_once,
+    schedules,
+    set_schedule,
+)
+from .repo_watch_store import record_check, watch_receipts
 from .runtime_snapshot import (
     get_config_snapshot,
     get_system_snapshot,
@@ -63,7 +77,25 @@ async def lifespan(app: FastAPI):
     # Resolve this once per process so every protected route uses the same
     # installation credential, including when no environment override exists.
     load_or_create_control_token()
-    yield
+    worker = asyncio.create_task(repo_watch_worker())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+
+
+async def repo_watch_worker() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(run_due_once)
+        except Exception:
+            # Database outages do not terminate schedule polling.
+            pass
+        await asyncio.sleep(15)
 
 
 app = FastAPI(title="Forge Control Plane", version="0.1.0", lifespan=lifespan)
@@ -98,6 +130,83 @@ def translate_errors(error: Exception) -> HTTPException:
     if isinstance(error, ConflictError):
         return HTTPException(409, str(error))
     return HTTPException(400, str(error))
+
+
+class RepoWatchRun(BaseModel):
+    occurrence_id: UUID
+
+
+@app.post(
+    "/repo-watch/local-model",
+    dependencies=[Depends(require_control_token)],
+    openapi_extra={
+        "parameters": [{
+            "in": "header", "name": "X-Forge-Unsloth", "required": True,
+            "schema": {"type": "string", "format": "password", "maxLength": 512},
+        }],
+        "requestBody": {"required": True, "content": {
+            "application/json": {"schema": LocalRequest.model_json_schema()},
+        }},
+    },
+)
+async def repo_watch_local_model(request: Request, response: Response) -> LocalResult:
+    """Send the transient local key in X-Forge-Unsloth, never in the body or URL."""
+    response.headers["Cache-Control"] = "no-store"
+    key = local_key(request)
+    # FastAPI validation details normally include rejected input. Do not reflect
+    # arbitrary values here, even if someone puts their key in the wrong field.
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 2048:
+            raise HTTPException(413, "Local request too large")
+        raw.extend(chunk)
+    try:
+        body = LocalRequest.model_validate_json(raw)
+    except ValueError:
+        raise HTTPException(422, "Invalid local model options") from None
+    return await inspect_local(body, key)
+
+
+@app.get("/repo-watch/receipts", dependencies=[Depends(require_control_token)])
+def repo_watch_receipts() -> list[dict]:
+    return watch_receipts()
+
+
+@app.post("/repo-watch/projects/{project_id}/check", dependencies=[Depends(require_control_token)])
+def repo_watch_check(project_id: str, body: RepoWatchRun) -> dict:
+    path = project_checkout(project_id)
+    if path is None:
+        raise HTTPException(404, "No registered checkout for this project")
+    try:
+        return record_check(project_id, body.occurrence_id, path)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+class RepoWatchScheduleInput(BaseModel):
+    local_time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    zone: str = Field(min_length=1, max_length=128)
+
+
+@app.get("/repo-watch/schedules", dependencies=[Depends(require_control_token)])
+def repo_watch_schedules() -> list[dict]:
+    return schedules()
+
+
+@app.put("/repo-watch/projects/{project_id}/schedule", dependencies=[Depends(require_control_token)])
+def repo_watch_save_schedule(project_id: str, body: RepoWatchScheduleInput) -> dict:
+    if project_checkout(project_id) is None:
+        raise HTTPException(404, "No registered checkout for this project")
+    try:
+        return set_schedule(project_id, body.local_time, body.zone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise HTTPException(422, "Enter a valid IANA time zone, such as Asia/Kolkata.") from exc
+
+
+@app.delete("/repo-watch/projects/{project_id}/schedule", dependencies=[Depends(require_control_token)])
+def repo_watch_delete_schedule(project_id: str) -> dict:
+    remove_schedule(project_id)
+    return {"enabled": False}
 
 
 @app.get("/health")
@@ -358,3 +467,5 @@ from .providers_api import router as providers_router
 
 app.include_router(providers_router)
 app.include_router(a2a_router)
+
+app.include_router(inbox_router, dependencies=[Depends(require_control_token)])

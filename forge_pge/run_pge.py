@@ -34,9 +34,14 @@ from forge_pge.app.models import (
 from forge_pge.app.services import MemoryService  # noqa: E402
 from forge_pge.engine.graph import MAX_TURNS
 from forge_pge.engine.graph import app as pge_graph  # noqa: E402
-from forge_pge.engine.runtime import active_goal_query  # noqa: E402
+from forge_pge.engine.runtime import GoalBindingError, active_goal_query  # noqa: E402
 from forge_pge.engine.state.schema import Goal  # noqa: E402
-from forge_pge.pge_launcher import load_run_state, update_run  # noqa: E402
+from forge_pge.pge_launcher import (  # noqa: E402
+    exclusive_project_runner,
+    load_run_state,
+    update_run,
+    verify_bound_runner,
+)
 
 
 def _utcnow() -> datetime:
@@ -171,10 +176,10 @@ def create_new_project(name: str) -> str:
         db.close()
 
 
-def _load_progress(project_id: str):
+def _load_progress(project_id: str, goal_id: str | None = None):
     db = SessionLocal()
     try:
-        goal = active_goal_query(db, project_id)
+        goal = active_goal_query(db, project_id, goal_id)
         if not goal:
             return None, ()
         tasks = db.query(ForgeTask).filter(
@@ -287,18 +292,42 @@ def _append_distance_sample(manifest: dict, distance: float) -> tuple[list[float
     return trace, auc
 
 
+def _validate_run_selection(project_id: str, goal_id: str | None, run_id: str | None):
+    """A supplied lifecycle UUID is never permission to reinterpret its goal."""
+    current = load_run_state().get(project_id, {})
+    bound = current.get("goal_id")
+    if run_id:
+        if current.get("run_id") != run_id or bound != goal_id:
+            raise GoalBindingError("Run ID and goal ID must match the recorded launch")
+    elif bound and current.get("status") not in (
+        "completed", "failed", "blocked", "stopped", "abandoned"
+    ):
+        raise GoalBindingError("Existing explicit run is unresolved; recover it before resuming")
+
+
+@exclusive_project_runner
 def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
-            run_id: str | None = None):
+            run_id: str | None = None, *, goal_id: str | None = None):
+    _validate_run_selection(project_id, goal_id, run_id)
+    if goal_id and (goal_title or goal_desc):
+        raise GoalBindingError("Use an existing goal ID or a title/description, not both")
+    if goal_id:
+        selected, _ = _load_progress(project_id, goal_id)
+        if selected.status not in ("active", "proposed", "completed"):
+            raise GoalBindingError("Bound goal is not actionable")
+    if goal_id and run_id:
+        verify_bound_runner(project_id, goal_id, run_id)
     if run_id:
         update_run(project_id, run_id, status="running", runner_pid=os.getpid(),
                    heartbeat_at=_utcnow().isoformat())
     print(f"--- PGE loop start | project={project_id} | max_turns={MAX_TURNS} ---")
-    sync_db = SessionLocal()
-    try:
-        sync_result = MemoryService(sync_db).sync_sqlite_to_postgres()
-        print(f"--- Gateway state mirror | {sync_result} ---")
-    finally:
-        sync_db.close()
+    if not goal_id:
+        sync_db = SessionLocal()
+        try:
+            sync_result = MemoryService(sync_db).sync_sqlite_to_postgres()
+            print(f"--- Gateway state mirror | {sync_result} ---")
+        finally:
+            sync_db.close()
 
     goal = None
     if goal_title:
@@ -347,20 +376,39 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
                                              os.getenv("PGE_MAX_TRANSIENT_FAILURES", "6")))
 
     while True:
+        if goal_id and run_id:
+            current = load_run_state().get(project_id, {})
+            if current.get("run_id") != run_id or current.get("goal_id") != goal_id:
+                raise GoalBindingError("Bound run lost its durable claim")
+            if current.get("cancel_requested_at"):
+                update_run(project_id, run_id, status="stopped", terminal_reason="cancel_acknowledged",
+                           finished_at=_utcnow().isoformat())
+                return {"decision": "blocked", "cancelled": True}
+        if goal_id and batch >= 8:
+            if run_id:
+                update_run(project_id, run_id, status="blocked", terminal_reason="bound_batch_limit",
+                           finished_at=_utcnow().isoformat(), exit_code=1)
+            return {"decision": "blocked", "reason": "bound_batch_limit"}
         batch += 1
         if run_id:
             update_run(project_id, run_id, status="running", batch=batch,
                        heartbeat_at=_utcnow().isoformat())
-        db_goal, before = _load_progress(project_id)
+        db_goal, before = _load_progress(project_id, goal_id) if goal_id else _load_progress(project_id)
         if db_goal and db_goal.status == "completed":
             print("🏁 Persisted goal is verified complete.")
             break
+        if goal_id and db_goal.status not in ("active", "proposed"):
+            raise GoalBindingError("Bound goal stopped being actionable")
         state_goal = db_goal or goal
         print(f"\n--- PGE batch {batch} | durable Postgres resume ---")
         try:
-            final_state = pge_graph.invoke(
-                _initial_state(project_id, state_goal), config=config
-            )
+            initial = _initial_state(project_id, state_goal)
+            if goal_id:
+                initial["bound_goal_id"] = goal_id
+            if run_id:
+                initial["current_run_id"] = run_id
+                initial["run_batch"] = batch
+            final_state = pge_graph.invoke(initial, config=config)
             consecutive_failures = 0
             if run_id:
                 # ``turn_count`` is batch-local because each graph invocation
@@ -378,7 +426,7 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
                     trace, auc = _append_distance_sample(previous, distance)
                     metrics.update(distance=distance, distance_trace=trace, distance_auc=auc)
                 update_run(project_id, run_id, **metrics)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, GoalBindingError):
             raise
         except Exception as exc:
             import traceback as _tb
@@ -398,7 +446,7 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
                     event_type="pge_transient_failure" if transient else "pge_node_failure",
                     actor="pge-supervisor",
                     content=f"{failure_name}: {failure_text}"[:4000],
-                    metadata={"batch": batch, "run_id": run_id, "transient": transient,
+                    metadata={"batch": batch, "run_id": run_id, "goal_id": goal_id, "transient": transient,
                               "traceback": tb_text[-2000:]},
                 )
             finally:
@@ -438,7 +486,7 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
             time.sleep(delay)
             continue
 
-        db_goal, after = _load_progress(project_id)
+        db_goal, after = _load_progress(project_id, goal_id) if goal_id else _load_progress(project_id)
         if db_goal and db_goal.status == "completed":
             print("🏁 Goal completed and persisted by evaluator.")
             break
@@ -487,19 +535,20 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
         # allocation. num_ctx is untouched.
         from forge_pge.forge_runtime.context_compactor import kv_prune_interval, prune_ollama_kv
         interval = kv_prune_interval()
-        if interval and batch % interval == 0:
+        if not goal_id and interval and batch % interval == 0:
             if prune_ollama_kv():
                 print(f"🧹 Ollama KV cache pruned (batch {batch}, every {interval}).")
 
         # Memory hygiene at the batch boundary: embedding backfill, old-log
         # consolidation (at most once per run), and durable-lesson decay.
         # All best-effort — hygiene can never take a batch down with it.
-        run_batch_hygiene(project_id, batch)
+        if not goal_id:
+            run_batch_hygiene(project_id, batch)
 
     # Always release the KV cache when a run ends — sequential goal runs were
     # the exact pattern that accumulated memory pressure across the session.
     from forge_pge.forge_runtime.context_compactor import kv_prune_interval, prune_ollama_kv
-    if kv_prune_interval():
+    if not goal_id and kv_prune_interval():
         prune_ollama_kv()
 
     print("\n--- PGE loop finished ---")
@@ -508,6 +557,10 @@ def run_pge(project_id: str, goal_title: str = None, goal_desc: str = None,
     active = final_state.get("active_task") if final_state else None
     print(f"Last task      : {getattr(active, 'title', None)} "
           f"({getattr(active, 'status', None)})")
+    if goal_id:
+        persisted, _ = _load_progress(project_id, goal_id)
+        if persisted.status != "completed":
+            final_state = {**(final_state or {}), "decision": "blocked"}
     return final_state
 
 
@@ -519,24 +572,31 @@ def main() -> None:
                     help="Create a fresh isolated project/workspace with this name")
     ap.add_argument("--goal", default=None, help="Goal title (omit to resume DB goal)")
     ap.add_argument("--desc", default=None, help="Goal description")
+    ap.add_argument("--goal-id", default=None, help="Resume exactly this existing goal (requires --project)")
     ap.add_argument("--run-id", default=None, help="Lifecycle manifest run UUID")
     args = ap.parse_args()
+    if args.goal_id and (not args.project or args.new_project or args.goal or args.desc):
+        ap.error("--goal-id requires --project and conflicts with --new-project/--goal/--desc")
     if args.new_project and args.project:
         ap.error("--project and --new-project are mutually exclusive")
     if args.new_project:
         args.project = create_new_project(args.new_project)
     elif not args.project:
         args.project = resolve_default_project()
+    _validate_run_selection(args.project, args.goal_id, args.run_id)
+    if args.goal_id and args.run_id:
+        verify_bound_runner(args.project, args.goal_id, args.run_id)
+    exit_code = 0
     try:
-        result = run_pge(args.project, args.goal, args.desc, args.run_id)
+        result = run_pge(args.project, args.goal, args.desc, args.run_id, goal_id=args.goal_id)
+        current_decision = (result or {}).get("decision", "complete")
+        exit_code = 1 if current_decision == "blocked" else 0
         if args.run_id:
-            current_decision = (result or {}).get("decision", "complete")
-            current = load_run_state().get(args.project, {})
-            if current.get("run_id") == args.run_id and current.get("status") != "blocked":
-                update_run(args.project, args.run_id, status="completed",
-                           final_decision=current_decision,
-                           cycles_to_done=current.get("batches_used"),
-                           finished_at=_utcnow().isoformat(), exit_code=0)
+            from forge_pge.pge_launcher import finalize_run
+            finalize_run(
+                args.project, args.run_id, decision=current_decision,
+                exit_code=exit_code, finished_at=_utcnow().isoformat(),
+            )
     except BaseException as exc:
         if args.run_id:
             update_run(args.project, args.run_id, status="failed",
@@ -544,6 +604,8 @@ def main() -> None:
                        traceback=traceback.format_exc()[-12000:],
                        finished_at=_utcnow().isoformat(), exit_code=1)
         raise
+    if exit_code:
+        raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
