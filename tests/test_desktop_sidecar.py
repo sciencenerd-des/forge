@@ -91,7 +91,10 @@ def test_api_import_respects_desktop_only_a2a_isolation(tmp_path, desktop_only, 
         "print(json.dumps({"
         "'a2a_attr': hasattr(api, 'a2a_router'), "
         "'a2a_mod': 'forge_pge.forge_a2a.server' in sys.modules, "
-        "'mem_mod': 'forge_pge.app.services' in sys.modules}))"
+        "'mem_mod': 'forge_pge.app.services' in sys.modules, "
+        "'app_db_mod': 'forge_pge.app.database' in sys.modules, "
+        "'app_models_mod': 'forge_pge.app.models' in sys.modules, "
+        "'httpx_mod': 'httpx' in sys.modules}))"
     )
     out = subprocess.check_output([sys.executable, "-I", "-B", "-c", probe], env=env, text=True)
     result = json.loads(out)
@@ -99,4 +102,7 @@ def test_api_import_respects_desktop_only_a2a_isolation(tmp_path, desktop_only, 
         "a2a_attr": expect_a2a,
         "a2a_mod": expect_a2a,
         "mem_mod": expect_a2a,
+        "app_db_mod": expect_a2a,
+        "app_models_mod": expect_a2a,
+        "httpx_mod": False,
     }
