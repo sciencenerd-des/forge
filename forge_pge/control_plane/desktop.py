@@ -130,12 +130,18 @@ def application(config, listener, ready_path):
         "runtime_profile": profile,
     }
     app = api.app
-    patterns = [(compile_path(path)[0], methods) for path, methods in ROUTES.items()]
+    exact_routes = {path: methods for path, methods in ROUTES.items() if "{" not in path}
+    pattern_routes = [(compile_path(path)[0], methods) for path, methods in ROUTES.items() if "{" in path]
 
     @app.middleware("http")
     async def desktop_routes(request: Request, call_next):
-        if not any(request.method in methods and pattern.fullmatch(request.url.path)
-                   for pattern, methods in patterns):
+        path, method = request.url.path, request.method
+        allowed = exact_routes.get(path)
+        if allowed is not None:
+            ok = method in allowed
+        else:
+            ok = any(method in methods and pattern.fullmatch(path) for pattern, methods in pattern_routes)
+        if not ok:
             return JSONResponse({"detail": "Route unavailable in desktop mode."}, status_code=404)
         return await call_next(request)
 

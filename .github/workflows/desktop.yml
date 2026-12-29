@@ -45,6 +45,7 @@ jobs:
         timeout-minutes: 5
         run: |
           previous=635843dd9b5a4515718f1644765dd55109773241
+          trap 'git worktree remove --force "$RUNNER_TEMP/forge-previous" 2>/dev/null || true' EXIT
           git fetch --no-tags --depth=1 origin "$previous"
           git worktree add --detach "$RUNNER_TEMP/forge-previous" "$previous"
           python "$RUNNER_TEMP/forge-previous/scripts/build_desktop_runtime.py" --outdir "$RUNNER_TEMP/previous-dist"

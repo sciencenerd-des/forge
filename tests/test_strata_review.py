@@ -646,8 +646,8 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
     original = hashlib.sha256(db_path.read_bytes()).hexdigest()
     copied = state.parent / "candidate state"
     copied.mkdir()
-    with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True) as source, \
-            sqlite3.connect(copied / "control.db") as target:
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as source, \
+            closing(sqlite3.connect(copied / "control.db")) as target:
         source.backup(target)
         assert target.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         old_schema = target.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall()
@@ -694,7 +694,7 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
         assert_history(client)
         assert client.get(watch_path).json() == receipts
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == original
-    with sqlite3.connect(copied / "control.db") as check:
+    with closing(sqlite3.connect(copied / "control.db")) as check:
         assert check.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert check.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall() == old_schema
 

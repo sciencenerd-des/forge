@@ -70,3 +70,33 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
         if proc.poll() is None:
             proc.kill()
             proc.wait(5)
+
+
+@pytest.mark.parametrize(("desktop_only", "expect_a2a"), [("1", False), (None, True)])
+def test_api_import_respects_desktop_only_a2a_isolation(tmp_path, desktop_only, expect_a2a):
+    db_url = f"sqlite:///{tmp_path / 'probe.db'}"
+    env = {
+        **os.environ,
+        "FORGE_HOME": str(tmp_path),
+        "DATABASE_URL": db_url,
+        "FORGE_CONTROL_DATABASE_URL": db_url,
+    }
+    if desktop_only is None:
+        env.pop("FORGE_CONTROL_DESKTOP_ONLY", None)
+    else:
+        env["FORGE_CONTROL_DESKTOP_ONLY"] = desktop_only
+    probe = (
+        "import json, sys; "
+        "from forge_pge.control_plane import api; "
+        "print(json.dumps({"
+        "'a2a_attr': hasattr(api, 'a2a_router'), "
+        "'a2a_mod': 'forge_pge.forge_a2a.server' in sys.modules, "
+        "'mem_mod': 'forge_pge.app.services' in sys.modules}))"
+    )
+    out = subprocess.check_output([sys.executable, "-I", "-B", "-c", probe], env=env, text=True)
+    result = json.loads(out)
+    assert result == {
+        "a2a_attr": expect_a2a,
+        "a2a_mod": expect_a2a,
+        "mem_mod": expect_a2a,
+    }
