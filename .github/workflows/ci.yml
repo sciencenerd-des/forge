@@ -136,6 +136,10 @@ jobs:
           FORGE_STRATA_BROWSER: "1"
           FORGE_UI_SCREENSHOTS: ../strata-browser-evidence
         run: pytest -q -s tests/test_strata_review.py -k browser
+      - name: Browser through approved Strata batch review
+        env:
+          FORGE_BATCH_BROWSER: "1"
+        run: pytest -q -s tests/test_strata_batch.py -k browser
       - name: Browser workspace recovery and approval states
         timeout-minutes: 3
         run: npm --prefix web run test:ui

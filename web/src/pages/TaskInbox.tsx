@@ -9,7 +9,7 @@ import {
   GitBranch,
   ShieldCheck,
 } from 'lucide-react'
-import type { CodingPreflight, InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
+import type { CodingOptions, CodingPreflight, InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
 import {
   api,
   codingAction,
@@ -18,6 +18,7 @@ import {
   goalUrl,
   newRequestId,
   strataAction,
+  strataBatchAction,
   taskName,
   taskState,
   testAction,
@@ -39,6 +40,7 @@ const actions = [
   { id: testAction, name: 'Pinned pytest', note: 'Test a commit offline in Docker', icon: FlaskConical },
   { id: codingAction, name: 'Python coding', note: 'Unsloth with Docker tests', icon: CodeXml },
   { id: strataAction, name: 'Strata review', note: 'Static patch without Docker', icon: ShieldCheck },
+  { id: strataBatchAction, name: 'Strata batch review', note: 'Two or three approved Python files', icon: ShieldCheck },
 ] as const
 
 interface Props {
@@ -68,13 +70,16 @@ export default function Goals({
   const [modulePath, setModulePath] = useState('')
   const [effort, setEffort] = useState('low')
   const [strataEndpoint, setStrataEndpoint] = useState('http://127.0.0.1:8080/v1')
-  const staticReview = action === strataAction
+  const batchReview = action === strataBatchAction
+  const staticReview = action === strataAction || batchReview
+  const paths = modulePath.split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
+  const validPaths = paths.length >= 2 && paths.length <= 3 && paths.every((path) => path.length <= 150 && path.endsWith(".py")) && new Set(paths.map((path) => path.toLowerCase())).size === paths.length
   const muse = /^unsloth\/Muse-Glimmer-1\.5-30B-GGUF(:|$)/.test(model.trim())
-  const options =
+  const options: CodingOptions | undefined =
     action === codingAction || staticReview
       ? {
           model: model.trim(),
-          target: modulePath.trim(),
+          ...(batchReview ? { targets: paths } : { target: modulePath.trim() }),
           reasoning: !staticReview && muse ? effort : null,
           ...(staticReview ? { endpoint: strataEndpoint.trim() } : {}),
         }
@@ -181,7 +186,9 @@ export default function Goals({
       {options && (
         <div className="stack">
           <p>
-            {staticReview
+            {batchReview
+              ? 'Choose two or three committed Python files. Forge accepts the coordinated static patch only if every edit is valid and all scoped files compile. Tests and project code are not run.'
+              : staticReview
               ? 'Choose an existing committed Python file. Strata proposes one edit, and Forge checks its syntax for review. Project code and tests stay unexecuted.'
               : 'Use a small synthetic project with one editable module, optional SPEC.md, and committed tests/test_*.py. The model can create the module if it is missing.'}
           </p>
@@ -198,17 +205,26 @@ export default function Goals({
               />
             </label>
           )}
-          <label>
-            Editable Python file
-            <input
-              value={modulePath}
-              required
-              maxLength={staticReview ? 150 : 43}
-              placeholder="example.py"
-              disabled={operation.busy}
-              onChange={(e) => setModulePath(e.target.value)}
-            />
-          </label>
+          {batchReview ? (
+            <label>
+              Editable Python files (one per line)
+              <textarea value={modulePath} required rows={3} maxLength={452}
+                placeholder={'first.py\nsecond.py'} disabled={operation.busy}
+                onChange={(e) => setModulePath(e.target.value)} />
+            </label>
+          ) : (
+            <label>
+              Editable Python file
+              <input
+                value={modulePath}
+                required
+                maxLength={staticReview ? 150 : 43}
+                placeholder="example.py"
+                disabled={operation.busy}
+                onChange={(e) => setModulePath(e.target.value)}
+              />
+            </label>
+          )}
           <label>
             Loaded {staticReview ? 'Strata' : 'Unsloth'} model ID
             <input
@@ -277,7 +293,7 @@ export default function Goals({
           )}
           <button
             className="primary"
-            disabled={blocked || (!!options && (!options.model || !options.target))}
+            disabled={blocked || (!!options && (!options.model || (batchReview ? !validPaths : !options.target)))}
           >
             {operation.busy ? 'Saving…' : 'Review scope'} <ArrowRight />
           </button>
@@ -337,7 +353,7 @@ export default function Goals({
       {composer}
       <p className="hint">
         <ShieldCheck size={16} />
-        Python coding is single-file and review-only. General coding and diff export aren’t available
+        Strata supports single-file and bounded batch review. General coding and diff export aren’t available
         here.
       </p>
       <section className="stack saved">
@@ -414,7 +430,8 @@ export function Task({
   const [pending, setPending] = useState<Transition>()
   const { session_id, id, digest, sandbox, state, receipt } = task
   const coding = sandbox?.coding
-  const staticReview = task.action === strataAction
+  const batchReview = task.action === strataBatchAction
+  const staticReview = task.action === strataAction || batchReview
   const provider = staticReview ? 'strata' : 'unsloth'
   const providerName = staticReview ? 'Strata' : 'Unsloth'
   const secret = useRef<HTMLInputElement>(null)
@@ -425,7 +442,8 @@ export function Task({
       ((task.action === codingAction || staticReview) &&
         coding?.run_id === id &&
         coding.goal_id === session_id &&
-        (staticReview ? coding.provider === 'strata' && !sandbox?.image_id : !coding.provider))) &&
+        (staticReview ? coding.provider === 'strata' && !sandbox?.image_id : !coding.provider) &&
+        (batchReview ? coding.execution === 'static_batch_review_only' && Array.isArray(coding.targets) && coding.targets.length >= 2 && coding.targets.length <= 3 : !!coding.target))) &&
     (!receipt || !!receipt.sandbox === !!sandbox)
   const active = state === 'pending' || state === 'approved'
   const ready = state === 'approved' && readiness?.digest === digest
@@ -461,7 +479,7 @@ export function Task({
         ...(coding
           ? {
               Goal: coding.goal,
-              'Only editable file': coding.target,
+              [batchReview ? 'Only editable files' : 'Only editable file']: batchReview ? coding.targets?.join(', ') : coding.target,
               Provider: providerName,
               'Local model': coding.model,
               Reasoning: coding.reasoning ?? 'Model default',
@@ -515,7 +533,9 @@ export function Task({
         <>
           {active && (
             <p>
-              {staticReview
+              {batchReview
+                ? 'Strata receives the goal and only the approved pinned files. Every proposed edit must pass; no partial patch or test result is published.'
+                : staticReview
                 ? 'Strata receives the goal and one pinned file. Forge returns a static patch for you to review and test.'
                 : coding
                   ? 'The local model can read the committed exercise and change one Python module. Forge runs up to two offline test attempts. The resulting patch is for review.'
@@ -587,7 +607,9 @@ export function Task({
                   onClick={() => change('approve')}
                 >
                   Approve{' '}
-                  {staticReview
+                  {batchReview
+                    ? 'Strata batch review'
+                    : staticReview
                     ? 'Strata review'
                     : coding
                       ? 'Python coding'

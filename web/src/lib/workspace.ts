@@ -4,6 +4,7 @@ import { ControlPlaneClient, type InboxSession, type InboxTask } from './control
 export const api = new ControlPlaneClient()
 export const gitAction = 'repo_watch.check_head.v1'
 export const strataAction = 'review.strata_python.v1'
+export const strataBatchAction = 'review.strata_python_batch.v1'
 export const codingAction = 'sandbox.coding_goal.v1'
 export const testAction = 'sandbox.pytest_tests.v1'
 export function newRequestId() {
@@ -30,7 +31,9 @@ export const taskName = (task: InboxTask) =>
         ? 'Python coding'
         : task.action === strataAction
           ? 'Strata review'
-          : 'Unsupported action'
+          : task.action === strataBatchAction
+            ? 'Strata batch review'
+            : 'Unsupported action'
 export function taskState(task: InboxTask) {
   return task.receipt?.status ?? (task.state === 'complete' ? 'Receipt unavailable' : task.state)
 }

@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+assert.match(process.env.FORGE_CONTROL_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
+assert.equal(process.env.FORGE_CONTROL_TOKEN, 'fixture-inbox-token')
+const vite = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+await vite.listen()
+const origin = vite.resolvedUrls.local[0]
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome' })
+try {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 } })
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort())
+  await page.goto(origin)
+  const button = name => page.getByRole('button', { name, exact: true })
+  await page.getByLabel('Goal title').fill('Coordinate two files')
+  await page.getByRole('radio', { name: /Strata batch review/ }).check()
+  await page.getByLabel('Strata loopback endpoint').fill(process.env.STRATA_FIXTURE_URL)
+  await page.getByLabel('Loaded Strata model ID').fill('fixture-batch')
+  await page.getByLabel('Project', { exact: true }).selectOption('fixture')
+  const paths = page.getByLabel('Editable Python files (one per line)')
+  await paths.fill('calc.py\nCALC.py')
+  assert(await button('Review scope').isDisabled())
+  await paths.fill('format.py\ncalc.py')
+  await button('Review scope').click()
+  await button('Approve Strata batch review').waitFor()
+  await page.getByText('calc.py, format.py', { exact: true }).waitFor()
+  await button('Approve Strata batch review').click()
+  await page.getByLabel('Strata key for this run').fill('synthetic-batch-strata-only')
+  await button('Check coding readiness').click()
+  await page.getByText(/Readiness checked/).waitFor()
+  await button('Run approved review').click()
+  await page.getByText('Review patch · calc.py, format.py').waitFor()
+  await page.reload()
+  await page.getByText('Review patch · calc.py, format.py').waitFor()
+  const receipt = page.getByRole('region', { name: 'Check receipt' })
+  await receipt.getByText(/Test status is not run/).waitFor()
+  assert.match(await receipt.locator('pre').innerText(), /return 2/)
+  assert.match(await receipt.locator('pre').innerText(), /return 'new'/)
+  assert(!/test container|passed/i.test(await receipt.innerText()))
+  const activity = page.getByRole('region', { name: 'Activity history' })
+  await activity.getByText('Receipt saved', { exact: true }).waitFor()
+  assert.equal(await activity.getByRole('listitem').count(), 4)
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  assert.deepEqual(errors, [])
+  console.log('PASS actual browser approved two-file review; durable patch and activity survived reload')
+} finally {
+  await browser.close()
+  await vite.close()
+}

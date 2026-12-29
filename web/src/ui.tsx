@@ -97,7 +97,7 @@ export function Receipt({
 }: {
   row: WatchReceipt & Pick<NonNullable<InboxTask['receipt']>, 'cleanup' | 'sandbox' | 'review'>
 }) {
-  const staticReview = row.sandbox?.coding?.execution === 'static_review_only'
+  const staticReview = row.sandbox?.coding?.execution === 'static_review_only' || row.sandbox?.coding?.execution === 'static_batch_review_only'
   return (
     <section className="receipt stack" aria-label="Check receipt">
       <div className="spread">
@@ -132,7 +132,7 @@ export function Receipt({
       ))}
       {row.review && (
         <div className="stack">
-          <h3>Review patch · {row.sandbox?.coding?.target}</h3>
+          <h3>Review patch · {row.sandbox?.coding?.targets?.join(', ') ?? row.sandbox?.coding?.target}</h3>
           <pre tabIndex={0} aria-label="Review-only patch">
             {row.review.patch}
           </pre>

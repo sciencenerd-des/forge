@@ -1,0 +1,335 @@
+"""Real API + counted synthetic loopback provider, never a live model."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
+from uuid import uuid4
+
+import httpx
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from test_inbox import HEADERS
+from test_inbox import setup_inbox as setup_inbox
+
+from forge_pge.control_plane import api, inbox
+from forge_pge.control_plane import strata_batch as batch
+
+KEY = "synthetic-batch-strata-only"
+MODEL = "fixture-batch"
+FILES = {"calc.py": "def amount():\n    return 1\n", "format.py": "def label():\n    return 'old'\n"}
+EDIT = [
+    {"path": "calc.py", "old_string": "return 1", "new_string": "return 2"},
+    {"path": "format.py", "old_string": "return 'old'", "new_string": "return 'new'"},
+]
+
+
+@pytest.fixture
+def project(setup_inbox):
+    _, _, repo = setup_inbox
+    client = TestClient(api.app, base_url="http://127.0.0.1", client=("127.0.0.1", 4200))
+    for path, text in FILES.items():
+        (repo / path).write_text(text)
+    (repo / "outside.py").write_text("NEVER_SEND_THIS = 42\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "coordinated fixture"], cwd=repo, check=True)
+    (repo / "calc.py").write_text("UNCOMMITTED_ONLY = 99\n")
+    return client, repo
+
+
+@pytest.fixture
+def provider():
+    state = {"requests": [], "counts": [], "generations": [], "reply": {"edits": EDIT}, "mode": "", "entered": Event(), "release": Event()}
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, status, data):
+            raw = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def auth(self):
+            state["requests"].append(self.path)
+            if self.headers.get("Authorization") != "Bearer " + KEY:
+                self.send(401, {})
+                return False
+            return True
+
+        def do_GET(self):
+            if self.auth():
+                assert self.path == "/v1/models"
+                self.send(200, {"data": [{"id": MODEL, "owned_by": "strata", "created": 123,
+                    "status": {"value": "loaded"}, "max_model_len": 262144,
+                    "context_length": 262144, "max_context_length": 262144}]})
+
+        def do_POST(self):
+            if not self.auth():
+                return
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            for forbidden in [KEY.encode(), b"NEVER_SEND_THIS", b"UNCOMMITTED_ONLY"]:
+                assert forbidden not in raw
+            body = json.loads(raw)
+            assert body["model"] == MODEL and body["tool_choice"] == "none" and not body["strata_mcp"]
+            assert "tools" not in body and body["chat_template_kwargs"]["enable_thinking"] is False
+            assert json.loads(body["messages"][1]["content"])["approved_files"] == FILES
+            count = 8193 if state["mode"] == "budget" else 256
+            if self.path == "/tokenize":
+                state["counts"].append(body)
+                self.send(200, {"count": count, "tokens": [1] * count, "max_model_len": 262144})
+                return
+            assert self.path == "/v1/chat/completions" and body == state["counts"][-1]
+            state["generations"].append(body)
+            state["entered"].set()
+            if state["mode"] == "pause":
+                state["release"].wait(8)
+            reply = state["reply"]
+            self.send(200, {"model": MODEL, "choices": [{"message": {"content": reply if isinstance(reply, str)
+                        else json.dumps(reply)}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": count, "completion_tokens": 60, "total_tokens": count + 60}})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        state["url"] = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield state
+        finally:
+            state["release"].set()
+            server.shutdown()
+            thread.join(2)
+
+
+def create(client, provider, *, targets=None, approve=True, auth=HEADERS):
+    sid = str(uuid4())
+    assert client.post("/inbox/sessions", headers=auth,
+                       json={"id": sid, "project_id": "fixture", "title": "Coordinate two files"}).status_code == 201
+    route = f"/inbox/sessions/{sid}/tasks"
+    payload = {"id": str(uuid4()), "action": batch.ACTION, "model": MODEL,
+               "targets": targets or ["format.py", "calc.py"], "endpoint": provider["url"]}
+    result = client.post(route, headers=auth, json=payload)
+    assert result.status_code == 201, result.text
+    row = result.json()
+    assert client.post(route, headers=auth, json={**payload, "targets": list(reversed(payload["targets"]))}).json() == row
+    assert client.post(route, headers=auth, json={**payload, "targets": ["outside.py", "calc.py"]}).status_code == 409
+    endpoint = route + "/" + row["id"]
+    body = {"digest": row["digest"]}
+    if approve:
+        assert client.post(endpoint + "/decision", headers=auth, json={**body, "approved": True}).is_success
+    return route, endpoint, body, row
+
+
+def test_batch_exact_pinned_files_one_request_and_atomic_durable_patch(project, provider):
+    client, repo = project
+    route, endpoint, body, row = create(client, provider, approve=False)
+    headers = {**HEADERS, "X-Forge-Strata": KEY}
+    assert row["sandbox"]["coding"]["targets"] == ["calc.py", "format.py"]
+    assert row["sandbox"]["image_id"] is None and row["sandbox"]["limits"]["writes"] == 3
+    assert not provider["requests"]
+    assert client.post(endpoint + "/code", headers=headers, json=body).status_code == 409
+    assert client.post(endpoint + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    pre = client.post(endpoint + "/preflight", headers=headers, json=body)
+    assert pre.is_success and pre.json()["input_tokens"] == 256
+    assert not provider["generations"]
+    result = client.post(endpoint + "/code", headers=headers, json=body)
+    assert result.is_success, result.text
+    saved = result.json()
+    receipt = saved["receipt"]
+    assert receipt["status"] == "review_ready" and receipt["checks"] == []
+    patch = receipt["review"]
+    assert [x["path"] for x in patch["changes"]] == sorted(FILES)
+    assert "+    return 2" in patch["patch"] and "+    return 'new'" in patch["patch"]
+    assert patch["applied"] is False and patch["execution"] == "not_run" and patch["syntax"] == "compiled"
+    assert patch["token_usage"]["total_tokens"] == 316 and KEY not in json.dumps(saved)
+    assert client.get(route, headers=HEADERS).json() == [saved]
+    assert client.post(endpoint + "/code", headers=headers, json=body).json() == saved
+    assert len(provider["generations"]) == 1
+    assert (repo / "calc.py").read_text() == "UNCOMMITTED_ONLY = 99\n"
+    assert (repo / "format.py").read_text() == FILES["format.py"]
+    # Independent fixture oracle; apply the hand-authored synthetic result
+    # only to a fresh disposable copy, never as part of Forge's review.
+    candidate = repo.parent / "independent-oracle"
+    candidate.mkdir()
+    for path, text in FILES.items():
+        (candidate / path).write_text(text)
+    subprocess.run(["git", "apply", "--check", "-"], cwd=candidate, input=patch["patch"], text=True, check=True)
+    subprocess.run(["git", "apply", "-"], cwd=candidate, input=patch["patch"], text=True, check=True)
+    for change in patch["changes"]:
+        assert hashlib.sha256((candidate / change["path"]).read_bytes()).hexdigest() == change["after_sha256"]
+    subprocess.run([sys.executable, "-I", "-B", "-c",
+                    "import runpy; assert runpy.run_path('calc.py')['amount']() == 2; "
+                    "assert runpy.run_path('format.py')['label']() == 'new'"], cwd=candidate, check=True)
+    assert receipt["checks"] == []
+    assert [e["kind"] for e in client.get(route.removesuffix("/tasks") + "/events", headers=HEADERS).json()["events"]] == [
+        "completed", "claim_committed", "approved", "requested"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"edits": [EDIT[0], {**EDIT[1], "new_string": "return ("}]},
+    {"edits": [EDIT[0], {**EDIT[1], "path": "outside.py"}]},
+    {"edits": [EDIT[0], EDIT[0]]},
+    {"edits": [EDIT[0], {**EDIT[1], "old_string": "missing"}]},
+    {"edits": [EDIT[0], {**EDIT[1], "new_string": KEY}]},
+    {"edits": []},
+    {"edits": [EDIT[0]], "shell": "must not run"},
+    '{"edits":[],"edits":[{}]}',
+])
+def test_invalid_second_edit_or_batch_blocks_entire_patch(project, provider, reply):
+    client, repo = project
+    provider["reply"] = reply
+    _, endpoint, body, _ = create(client, provider)
+    response = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert response.is_success, response.text
+    receipt = response.json()["receipt"]
+    assert receipt["status"] == "blocked" and not receipt.get("review") and receipt["checks"] == []
+    assert KEY not in json.dumps(receipt)
+    assert (repo / "calc.py").read_text() == "UNCOMMITTED_ONLY = 99\n"
+    assert (repo / "format.py").read_text() == FILES["format.py"]
+    assert len(provider["generations"]) == 1
+
+
+def test_scope_checks_reject_alias_and_budget_leaving_approval_available(project, provider):
+    client, _ = project
+    route, endpoint, body, _ = create(client, provider)
+    for targets in [["calc.py", "CALC.py"], ["calc.py", "../outside.py"], ["calc.py", "missing.py"],
+                    ["calc.py", "format.py", "outside.py", "fourth.py"]]:
+        result = client.post(route, headers=HEADERS, json={"id": str(uuid4()), "action": batch.ACTION,
+                             "model": MODEL, "targets": targets, "endpoint": provider["url"]})
+        assert result.status_code in {409, 422}
+    assert not provider["generations"]
+    provider["mode"] = "budget"
+    failure = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert failure.status_code == 409
+    assert not provider["generations"]
+    assert client.get(route, headers=HEADERS).json()[0]["state"] == "approved"
+
+
+def test_candidate_does_not_mutate_baseline_after_rejected_edit():
+    baseline = {path: (text.encode(), 0o644) for path, text in FILES.items()}
+    before = baseline.copy()
+    bad = json.dumps({"edits": [EDIT[0], {**EDIT[1], "old_string": "absent"}]})
+    with pytest.raises(ValueError):
+        batch.candidate_for(bad, baseline, sorted(FILES), KEY)
+    assert baseline == before
+
+
+def test_batch_cancellation_never_publishes_any_partial_result(project, provider):
+    client, _, = project
+    route, endpoint, body, _ = create(client, provider)
+    headers = {**HEADERS, "X-Forge-Strata": KEY}
+    provider["mode"] = "pause"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(client.post, endpoint + "/code", headers=headers, json=body)
+        assert provider["entered"].wait(5)
+        stopped = client.post(endpoint + "/cancel", headers=HEADERS, json=body)
+        assert stopped.is_success and stopped.json()["receipt"]["status"] == "blocked"
+        assert stopped.json()["receipt"]["cleanup"] == "not_attempted"
+        provider["release"].set()
+        assert future.result(10).json() == stopped.json()
+    assert client.post(endpoint + "/code", headers=headers, json=body).json() == stopped.json()
+    assert len(provider["generations"]) == 1
+    events = client.get(route.removesuffix("/tasks") + "/events", headers=HEADERS).json()["events"]
+    assert [e["kind"] for e in events] == ["cancel_requested", "claim_committed", "approved", "requested"]
+
+
+def test_batch_pinned_commit_survives_new_head(project, provider):
+    client, repo = project
+    _, endpoint, body, row = create(client, provider)
+    (repo / "format.py").write_text("NEW_HEAD_ONLY = 88\n")
+    subprocess.run(["git", "add", "format.py"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "new HEAD fixture"], cwd=repo, check=True)
+    result = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert result.is_success and result.json()["receipt"]["status"] == "review_ready"
+    assert result.json()["receipt"]["commit"] == row["sandbox"]["commit"]
+    assert (repo / "format.py").read_text() == "NEW_HEAD_ONLY = 88\n"
+    assert len(provider["generations"]) == 1
+
+
+@pytest.mark.skipif(os.getenv("FORGE_BATCH_SIDECAR") != "1", reason="requires installed desktop runtime")
+def test_batch_actual_installed_sidecar(project, provider):
+    _, repo = project
+    state = repo.parent / "batch state"
+    state.mkdir()
+    ready = repo.parent / "batch-ready.json"
+    config = repo.parent / "batch-config.json"
+    config.write_text(json.dumps({"python": sys.executable, "projects": [
+        {"id": "fixture", "name": "Batch review", "checkout": str(repo)}]}))
+    token = uuid4().hex + uuid4().hex
+    headers = {"Authorization": "Bearer " + token}
+    env = {**os.environ, "FORGE_HOME": str(state), "FORGE_CONTROL_TOKEN": token,
+           "FORGE_DESKTOP_CONFIG": str(config), "FORGE_DESKTOP_READY": str(ready)}
+    revision = os.getenv("FORGE_DESKTOP_BUILD_REVISION")
+    if revision:
+        env["FORGE_DESKTOP_EXPECTED_REVISION"] = revision
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-m", "forge_pge.control_plane.desktop"],
+                            env=env, cwd=state, stdin=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 20
+        while not ready.is_file() and time.monotonic() < deadline:
+            assert proc.poll() is None
+            time.sleep(0.05)
+        marker = json.loads(ready.read_text())
+        assert marker["pid"] == proc.pid
+        with httpx.Client(base_url=f"http://127.0.0.1:{marker['port']}", timeout=15, trust_env=False) as client:
+            assert client.get("/inbox/sessions").status_code == 401
+            assert client.get("/runtime/config", headers=headers).json()["runtime_profile"]["kind"] == "desktop-only"
+            route, endpoint, body, _ = create(client, provider, auth=headers)
+            result = client.post(endpoint + "/code", headers={**headers, "X-Forge-Strata": KEY}, json=body)
+            assert result.is_success and result.json()["receipt"]["status"] == "review_ready"
+            saved = result.json()
+            assert client.get(route, headers=headers).json() == [saved]
+            assert client.post(endpoint + "/code", headers={**headers, "X-Forge-Strata": KEY}, json=body).json() == saved
+            assert len(saved["receipt"]["review"]["changes"]) == 2
+            assert not saved["receipt"]["checks"]
+        proc.stdin.close()
+        assert proc.wait(timeout=8) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert len(provider["generations"]) == 1
+
+
+@pytest.mark.skipif(os.getenv("FORGE_BATCH_BROWSER") != "1", reason="requires npm ci and Chrome")
+def test_batch_browser(project, setup_inbox, provider, monkeypatch):
+    _, repo = project
+    _, engine, _ = setup_inbox
+    api.ApprovalRecord.__table__.create(engine, checkfirst=True)
+    monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
+    monkeypatch.setattr(api, "list_project_snapshots", lambda: [
+        dict(id="fixture", name="Batch review exercise", repo_path=str(repo))])
+    monkeypatch.setattr(api, "list_runtime_snapshots", lambda: [])
+    monkeypatch.setattr(api, "get_config_snapshot", lambda: {})
+    monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
+        control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = uvicorn.Server(uvicorn.Config(api.app, lifespan="off", log_level="error"))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            subprocess.run(["node", "tests/strata-batch.mjs"], cwd=Path(__file__).parents[1] / "web",
+                           env={**os.environ, "FORGE_CONTROL_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
+                                "STRATA_FIXTURE_URL": provider["url"]}, check=True, timeout=90)
+        finally:
+            server.should_exit = True
+            worker.join(5)
+    with inbox.SessionLocal() as db:
+        task = db.query(inbox.InboxTask).one()
+        assert task.state == "complete" and task.receipt["status"] == "review_ready"
+        assert len(task.receipt["review"]["changes"]) == 2
+    assert len(provider["generations"]) == 1

@@ -41,6 +41,9 @@ jobs:
           .desktop-runtime/bin/python -m pip check
           .desktop-runtime/bin/python -I -B -c 'from forge_pge.control_plane.desktop import runtime_profile; p = runtime_profile(); assert p["kind"] == "desktop-only" and not p["orjson_available"]'
           FORGE_EXPECT_DESKTOP_ONLY=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// .desktop-runtime/bin/python -m pytest -q tests/test_desktop_sidecar.py tests/test_desktop_runtime_profile.py tests/test_strata_review.py
+      - name: Exercise batch review through the installed isolated sidecar
+        run: |
+          FORGE_BATCH_SIDECAR=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// .desktop-runtime/bin/python -m pytest -q tests/test_strata_batch.py -k actual_installed_sidecar
       - name: Exercise the Rust supervisor against the real isolated sidecar
         run: |
           FORGE_DESKTOP_TEST_PYTHON="$PWD/.desktop-runtime/bin/python" cargo test --locked --no-default-features --lib \

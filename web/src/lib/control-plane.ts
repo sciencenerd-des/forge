@@ -72,7 +72,7 @@ export interface InboxEventPage {
   older_before: number | null
 }
 
-export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1'
+export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1' | 'review.strata_python_batch.v1'
 
 export interface CodingPreflight {
   digest: string
@@ -84,7 +84,8 @@ export interface CodingPreflight {
 
 export interface CodingOptions {
   model: string
-  target: string
+  target?: string
+  targets?: string[]
   reasoning: string | null
   endpoint?: string
 }
@@ -96,7 +97,7 @@ interface CodingScope extends CodingOptions {
   endpoint: string
   provider?: 'strata'
   dialect?: string
-  execution?: 'static_review_only'
+  execution?: 'static_review_only' | 'static_batch_review_only'
   candidate_runner_sha256: string
   prompt_sha256: string
 }

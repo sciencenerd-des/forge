@@ -62,3 +62,33 @@ older-page cursor. The desktop bridge permits only a typed session UUID read.
 The goal screen shows recorded transitions, never inferring past ones for
 legacy tasks. No claim event is interpreted as proof an underlying provider
 continues computing. Receipt verdicts and request events remain distinct.
+
+## Coordinated batch review milestone
+
+The new `review.strata_python_batch.v1` action accepts exactly two or three
+distinct existing committed Python paths. It is separate from the single-file
+action, with a different prompt, scope digest and contract hash. The operator
+reviews the canonical path list, pinned commit, aggregate archive digest, exact
+local model/endpoint and limits before approval. Reorder-only requests resolve
+to the same scope; changing a file requires a new task. Single-file callers
+retain their original inputs and contract.
+
+Forge reads each path from the pinned commit, constructs a deterministic bounded
+archive from only those files, and counts the complete text-only request with
+Strata before claiming the task. A single completion proposes exact replacements
+for one or more of those files, at most one per file. The candidate exists only
+in memory. Duplicated, unapproved or ambiguous edits, unexpected fields, active
+credential content, no-op edits and any syntax failure block the whole batch;
+there is no partial patch. Every scoped Python file is compiled without running
+or importing its code. No added/deleted file, mode change, host shell, Docker,
+network fallback or automatic application is permitted. Cancellation and
+interruption retain the same durable one-shot claim and receipt rules.
+
+The independent synthetic fixture oracle applies the expected handwritten
+two-file patch only in a disposable copy, verifies each resulting file against
+its receipt SHA-256 and checks both functions. That evidence is **test harness
+evidence**, not a claim Forge ran user tests or validated a real model's patch.
+The actual UI labels every such result review-only and test status not run.
+The next gate is a separately approved, isolated candidate test action that
+authenticates the exact patch/candidate and runs independent tests before
+promotion to a verified coding result.
