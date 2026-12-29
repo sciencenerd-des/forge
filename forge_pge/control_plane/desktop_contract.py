@@ -11,12 +11,12 @@ _BUILD = Path(__file__).resolve().parents[1] / "_desktop_build.json"
 
 
 def _reject_dupes(pairs):
-    seen = set()
-    for key, _ in pairs:
-        if key in seen:
+    result = {}
+    for key, value in pairs:
+        if key in result:
             raise ValueError("Duplicate desktop identity key.")
-        seen.add(key)
-    return dict(pairs)
+        result[key] = value
+    return result
 
 
 def parse_build_identity(data: bytes) -> dict:
@@ -37,6 +37,8 @@ def parse_build_identity(data: bytes) -> dict:
 
 
 def build_identity() -> dict:
+    if _BUILD.is_symlink():
+        raise RuntimeError("Invalid desktop build identity.")
     if not _BUILD.is_file():
         return {"revision": None, "protocol": PROTOCOL}
     try:

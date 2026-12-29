@@ -181,6 +181,9 @@ def test_build_identity_does_not_read_an_unbounded_file(monkeypatch):
             return super().read(size)
 
     class OversizeIdentity:
+        def is_symlink(self):
+            return False
+
         def is_file(self):
             return True
 
@@ -192,3 +195,20 @@ def test_build_identity_does_not_read_an_unbounded_file(monkeypatch):
     with pytest.raises(RuntimeError, match="Invalid desktop build identity"):
         desktop_contract.build_identity()
     assert reads == [1025]
+
+
+def test_build_identity_rejects_symlinks(tmp_path, monkeypatch):
+    import json
+
+    from forge_pge.control_plane import desktop_contract
+
+    target = tmp_path / "real.json"
+    target.write_text(json.dumps({"revision": "a" * 40, "protocol": 1}), encoding="utf-8")
+    link = tmp_path / "_desktop_build.json"
+    link.symlink_to(target)
+    monkeypatch.setattr(desktop_contract, "_BUILD", link)
+    with pytest.raises(RuntimeError, match="Invalid desktop build identity"):
+        desktop_contract.build_identity()
+    target.unlink()
+    with pytest.raises(RuntimeError, match="Invalid desktop build identity"):
+        desktop_contract.build_identity()
