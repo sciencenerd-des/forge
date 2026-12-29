@@ -27,6 +27,7 @@ try {
   await button('Review scope').click()
   await button('Approve Strata batch review').waitFor()
   await page.getByText('calc.py, format.py', { exact: true }).waitFor()
+  await page.getByText(/Eligible source bytes in private local storage for up to 24 hours/).waitFor()
   await button('Approve Strata batch review').click()
   await page.getByLabel('Strata key for this run').fill('synthetic-batch-strata-only')
   await button('Check coding readiness').click()

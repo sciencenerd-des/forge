@@ -98,6 +98,7 @@ interface CodingScope extends CodingOptions {
   provider?: 'strata'
   dialect?: string
   execution?: 'static_review_only' | 'static_batch_review_only'
+  candidate_retention?: 'private_sqlite_candidate_24h_v1'
   candidate_runner_sha256: string
   prompt_sha256: string
 }

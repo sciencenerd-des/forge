@@ -17,11 +17,25 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, func, select, update
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    delete,
+    func,
+    select,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 
+from . import batch_test_artifact as verifier
 from . import coding_goal as coding
+from . import review_artifact as review
 from . import strata_batch as batch
 from . import strata_review as strata
 from .database import Base, SessionLocal
@@ -99,6 +113,124 @@ class SandboxJob(Base):
     scope: Mapped[dict] = mapped_column(JSON)
     claimed_at: Mapped[str | None] = mapped_column(String(40))
     recover_after: Mapped[str | None] = mapped_column(String(40))
+
+
+# Private, disposable candidate bytes. A review receipt remains a review even
+# when retention is unavailable or expires. Never serialize this table.
+ARTIFACT_HOURS = 24
+ARTIFACT_CAP = 128
+
+
+class InboxCandidate(Base):
+    __tablename__ = "inbox_private_candidates"
+    task_id: Mapped[str] = mapped_column(ForeignKey("inbox_tasks.id", ondelete="CASCADE"), primary_key=True)
+    approval_digest: Mapped[str] = mapped_column(String(64))
+    receipt_sha256: Mapped[str] = mapped_column(String(64))
+    candidate_sha256: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[str] = mapped_column(String(40), index=True)
+    artifact: Mapped[bytes] = mapped_column(LargeBinary)
+    __table_args__ = (
+        CheckConstraint("length(artifact) BETWEEN 1 AND 131072", name="ck_private_candidate_size"),
+    )
+
+
+def private_candidate_database(db: Session) -> bool:
+    # Never replicate additional source bytes into a remote/shared SQL store.
+    # Desktop creates its local SQLite file with umask 077. No permission
+    # changes, in-memory SQLite, or implicit retention on an insecure file.
+    try:
+        bind = db.get_bind()
+        if bind.dialect.name != "sqlite" or not bind.url.database:
+            return False
+        path = Path(bind.url.database)
+        return path.is_file() and not path.is_symlink() and not (path.stat().st_mode & 0o077)
+    except (AttributeError, OSError):
+        return False
+
+
+def purge_private_candidates(db: Session, stamp: str) -> None:
+    valid = select(InboxTask.id).join(InboxSession, InboxTask.session_id == InboxSession.id).where(
+        InboxTask.project_id == InboxSession.project_id, InboxTask.state == "complete",
+        InboxTask.action == batch.ACTION)
+    expired_or_orphan = (InboxCandidate.expires_at <= stamp) | ~InboxCandidate.task_id.in_(valid)
+    # A quiet maintenance tick should not compete for a SQLite write lock.
+    if db.scalar(select(InboxCandidate.task_id).where(expired_or_orphan).limit(1)) is not None:
+        db.execute(delete(InboxCandidate).where(expired_or_orphan))
+
+
+def maintain_private_candidates() -> None:
+    """Remove expired/orphan payloads on startup and maintenance ticks."""
+    with SessionLocal() as db:
+        bind = db.get_bind()
+        if (bind.dialect.name == "sqlite" and bind.url.database
+                and Path(bind.url.database).is_file()):
+            purge_private_candidates(db, now())
+            db.commit()
+
+
+def _approval_envelope(row: InboxTask, scope: dict) -> dict:
+    return {"action": row.action, "task_id": row.id, "session_id": row.session_id,
+            "project_id": row.project_id, "checkout": row.checkout, "sandbox": scope}
+
+
+def _candidate_identity(scope: dict, receipt: dict, digest: str, artifact: bytes) -> str:
+    """Check the private payload against exact review evidence, never execute it."""
+    if (not isinstance(artifact, bytes) or not 1 <= len(artifact) <= batch.LIMITS["archive_bytes"]
+            or receipt.get("status") != "review_ready" or receipt.get("checks") != []
+            or receipt.get("sandbox") != scope or receipt.get("commit") != scope["commit"]):
+        raise review.ReviewBlocked("Private candidate receipt mismatch")
+    result = receipt["review"]
+    files = review._files(artifact)
+    identity = review._sha(artifact)
+    if (set(files) != set(scope["coding"]["targets"]) or coding._tar(files) != artifact
+            or result.get("approval_digest") != digest or result.get("candidate_sha256") != identity
+            or result.get("execution") != "not_run" or result.get("applied") is not False
+            or result.get("syntax") != "compiled"):
+        raise review.ReviewBlocked("Private candidate identity mismatch")
+    return identity
+
+
+def save_private_candidate(db: Session, row: InboxTask, scope: dict, receipt: dict,
+                           artifact: bytes, stamp: str) -> None:
+    """Call only after the completion CAS wins, in the same transaction."""
+    digest = row.digest
+    identity = _candidate_identity(scope, receipt, digest, artifact)
+    if (receipt["id"] != row.id or receipt["project_id"] != row.project_id
+            or review.digest(_approval_envelope(row, scope)) != digest):
+        raise review.ReviewBlocked("Private candidate owner mismatch")
+    if scope["coding"].get("candidate_retention") != batch.RETENTION or not private_candidate_database(db):
+        return
+    if not all(coding.MODULE.fullmatch(path) and path not in verifier.PROTECTED
+               for path in scope["coding"]["targets"]):
+        return
+    purge_private_candidates(db, stamp)
+    if db.scalar(select(func.count()).select_from(InboxCandidate)) >= ARTIFACT_CAP:
+        return
+    db.add(InboxCandidate(task_id=row.id, approval_digest=digest,
+                          receipt_sha256=review.digest(receipt), candidate_sha256=identity,
+                          expires_at=(datetime.fromisoformat(stamp) + timedelta(hours=ARTIFACT_HOURS)).isoformat(timespec="microseconds"),
+                          artifact=artifact))
+
+
+def private_candidate_evidence(db: Session, *, task_id: str, session_id: str, project_id: str) -> dict:
+    """Internal lookup only, for a future separate test approval. No HTTP route."""
+    row = db.get(InboxTask, task_id)
+    owner = db.get(InboxSession, session_id)
+    if (row is None or owner is None or row.session_id != session_id
+            or row.project_id != project_id or owner.project_id != project_id
+            or row.action != batch.ACTION or row.state != "complete" or not row.receipt
+            or row.sandbox_job is None or not private_candidate_database(db)):
+        raise review.ReviewBlocked("Private candidate unavailable")
+    record = db.get(InboxCandidate, task_id)
+    if record is None or record.expires_at <= now():
+        raise review.ReviewBlocked("Private candidate unavailable or expired")
+    approval = _approval_envelope(row, row.sandbox_job.scope)
+    if (row.digest != record.approval_digest or review.digest(approval) != row.digest
+            or record.receipt_sha256 != review.digest(row.receipt)
+            or record.candidate_sha256 != _candidate_identity(
+                row.sandbox_job.scope, row.receipt, row.digest, record.artifact)):
+        raise review.ReviewBlocked("Private candidate binding mismatch")
+    return {"approval": approval, "receipt": row.receipt, "artifact": record.artifact}
 
 
 class InboxEvent(Base):
@@ -698,12 +830,16 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
 
     # No retry after claim. If a worker vanishes, the expired claim becomes
     # an explicitly blocked receipt. It cannot prove whether a test started.
+    artifact = None
     try:
         if key is not None:
             if prepared is None:
                 raise RuntimeError("Coding claim is missing fresh readiness evidence")
-            execute = batch.execute if batch_review else (strata.execute if review_only else coding.execute)
-            result = execute(scope, digest, key, checkpoint, prepared)
+            if batch_review:
+                result, artifact = batch.execute(scope, digest, key, checkpoint, prepared)
+            else:
+                execute = strata.execute if review_only else coding.execute
+                result = execute(scope, digest, key, checkpoint, prepared)
             checkpoint()
         else:
             result = run_pinned(checkout, scope, task_id, deadline)
@@ -722,6 +858,8 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
         InboxTask.id == task_id, InboxTask.state == "checking", InboxTask.digest == digest,
     ).values(state="complete", completed_at=completed, receipt=receipt).execution_options(synchronize_session=False))
     if saved.rowcount == 1:
+        if batch_review and receipt["status"] == "review_ready":
+            save_private_candidate(db, row, scope, receipt, artifact, completed)
         journal(db, row, "completed", completed, receipt["status"])
         db.commit()
     else:

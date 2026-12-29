@@ -51,6 +51,7 @@ def prepare(*, approval, receipt, artifact):
                  and scope["runner_sha256"] == batch.CONTRACT_SHA
                  and scope["limits"] == batch.LIMITS
                  and scope["command"] == batch.COMMAND
+                 and options.get("candidate_retention") == batch.RETENTION
                  and scope["image_id"] is None)
         approval_digest = review.digest(approval)
         result = receipt["review"]

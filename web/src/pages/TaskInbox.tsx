@@ -484,6 +484,11 @@ export function Task({
               'Local model': coding.model,
               Reasoning: coding.reasoning ?? 'Model default',
               Endpoint: coding.endpoint,
+              ...(batchReview ? {
+                'Candidate retention': coding.candidate_retention === 'private_sqlite_candidate_24h_v1'
+                  ? 'Eligible source bytes in private local storage for up to 24 hours; testing needs separate approval.'
+                  : 'Review only; no private candidate retention.',
+              } : {}),
               [staticReview ? 'Review contract SHA-256' : 'Candidate runner SHA-256']:
                 coding.candidate_runner_sha256,
               'Prompt SHA-256': coding.prompt_sha256,

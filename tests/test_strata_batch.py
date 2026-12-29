@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -18,10 +19,12 @@ import httpx
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.orm import sessionmaker
 from test_inbox import HEADERS
 from test_inbox import setup_inbox as setup_inbox
 
-from forge_pge.control_plane import api, inbox
+from forge_pge.control_plane import api, batch_test_artifact, inbox, review_artifact
 from forge_pge.control_plane import strata_batch as batch
 
 KEY = "synthetic-batch-strata-only"
@@ -198,6 +201,8 @@ def test_invalid_second_edit_or_batch_blocks_entire_patch(project, provider, rep
     assert (repo / "calc.py").read_text() == "UNCOMMITTED_ONLY = 99\n"
     assert (repo / "format.py").read_text() == FILES["format.py"]
     assert len(provider["generations"]) == 1
+    with inbox.SessionLocal() as db:
+        assert not db.scalars(select(inbox.InboxCandidate)).all()
 
 
 def test_scope_checks_reject_alias_and_budget_leaving_approval_available(project, provider):
@@ -242,6 +247,8 @@ def test_batch_cancellation_never_publishes_any_partial_result(project, provider
     assert len(provider["generations"]) == 1
     events = client.get(route.removesuffix("/tasks") + "/events", headers=HEADERS).json()["events"]
     assert [e["kind"] for e in events] == ["cancel_requested", "claim_committed", "approved", "requested"]
+    with inbox.SessionLocal() as db:
+        assert not db.scalars(select(inbox.InboxCandidate)).all()
 
 
 def test_batch_pinned_commit_survives_new_head(project, provider):
@@ -301,6 +308,13 @@ def test_batch_actual_installed_sidecar(project, provider):
             proc.kill()
             proc.wait(timeout=5)
     assert len(provider["generations"]) == 1
+    # Real lean runtime persisted the candidate atomically in its private DB;
+    # API above returned only the review patch. Inspect offline after shutdown.
+    with sqlite3.connect(state / "control.db") as db:
+        rows = db.execute("SELECT candidate_sha256, artifact FROM inbox_private_candidates").fetchall()
+    assert len(rows) == 1
+    assert hashlib.sha256(rows[0][1]).hexdigest() == rows[0][0] == saved["receipt"]["review"]["candidate_sha256"]
+    assert KEY.encode() not in rows[0][1]
 
 
 @pytest.mark.skipif(os.getenv("FORGE_BATCH_BROWSER") != "1", reason="requires npm ci and Chrome")
@@ -333,3 +347,150 @@ def test_batch_browser(project, setup_inbox, provider, monkeypatch):
         assert task.state == "complete" and task.receipt["status"] == "review_ready"
         assert len(task.receipt["review"]["changes"]) == 2
     assert len(provider["generations"]) == 1
+
+
+def _private_input(row):
+    return {key: row[key] for key in ("project_id", "session_id")} | {"task_id": row["id"]}
+
+
+def test_private_candidate_survives_reopen_and_is_bound_to_owner(project, setup_inbox, provider, monkeypatch):
+    client, repo = project
+    _, engine, _ = setup_inbox
+    # Commit a small eligible project with independent tests without changing
+    # the two approved model inputs.
+    (repo / "outside.py").unlink()
+    (repo / "tests").mkdir()
+    (repo / "tests/test_expected.py").write_text("def test_expected():\n    assert True\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    (repo / "calc.py").write_text(FILES["calc.py"])
+    subprocess.run(["git", "add", "calc.py"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "independent tests"], cwd=repo, check=True)
+    route, endpoint, body, row = create(client, provider)
+    headers = {**HEADERS, "X-Forge-Strata": KEY}
+    result = client.post(endpoint + "/code", headers=headers, json=body)
+    assert result.is_success, result.text
+    saved = result.json()
+    assert "artifact" not in saved and "artifact" not in saved["receipt"]["review"]
+    db_url = str(engine.url)
+    engine.dispose()
+    reopened = create_engine(db_url)
+    monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=reopened, expire_on_commit=False))
+    try:
+        with inbox.SessionLocal() as db:
+            evidence = inbox.private_candidate_evidence(db, **_private_input(row))
+            manifest, candidate = batch_test_artifact.prepare(**evidence)
+            assert manifest["review_candidate_sha256"] == saved["receipt"]["review"]["candidate_sha256"]
+            assert KEY.encode() not in evidence["artifact"]
+            assert review_artifact._files(candidate)["tests/test_expected.py"][0] == b"def test_expected():\n    assert True\n"
+            for field in ("project_id", "session_id", "task_id"):
+                with pytest.raises(review_artifact.ReviewBlocked):
+                    inbox.private_candidate_evidence(db, **{**_private_input(row), field: str(uuid4())})
+        assert client.get(route, headers=HEADERS).json() == [saved]
+        assert client.post(endpoint + "/code", headers=headers, json=body).json() == saved
+        assert len(provider["generations"]) == 1
+        with inbox.SessionLocal() as db:
+            assert len(db.scalars(select(inbox.InboxCandidate)).all()) == 1
+    finally:
+        reopened.dispose()
+
+
+@pytest.mark.parametrize("mutation", ["artifact", "digest", "receipt", "expiry", "legacy"])
+def test_private_evidence_invalid_or_expired_fails_closed(project, provider, mutation):
+    client, _ = project
+    _, endpoint, body, row = create(client, provider)
+    result = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert result.is_success
+    with inbox.SessionLocal() as db:
+        record = db.get(inbox.InboxCandidate, row["id"])
+        assert record is not None
+        if mutation == "artifact":
+            record.artifact = b"wrong content"
+        elif mutation == "digest":
+            record.approval_digest = "0" * 64
+        elif mutation == "receipt":
+            record.receipt_sha256 = "0" * 64
+        elif mutation == "expiry":
+            record.expires_at = "2000-01-01T00:00:00+00:00"
+        else:
+            db.delete(record)
+        db.commit()
+    with inbox.SessionLocal() as db:
+        with pytest.raises(review_artifact.ReviewBlocked):
+            inbox.private_candidate_evidence(db, **_private_input(row))
+    if mutation == "expiry":
+        inbox.maintain_private_candidates()
+        with inbox.SessionLocal() as db:
+            assert db.get(inbox.InboxCandidate, row["id"]) is None
+
+
+def test_candidate_and_receipt_are_rolled_back_together(project, provider, monkeypatch):
+    client, _ = project
+    route, endpoint, body, row = create(client, provider)
+    original = inbox.journal
+    def fail_at_commit(db, owner, kind, stamp, receipt_status=None):
+        if kind == "completed":
+            db.flush()
+            raise RuntimeError("injected failure after private candidate insert")
+        return original(db, owner, kind, stamp, receipt_status)
+    monkeypatch.setattr(inbox, "journal", fail_at_commit)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    with inbox.SessionLocal() as db:
+        task = db.get(inbox.InboxTask, row["id"])
+        assert task.state == "checking" and task.receipt is None
+        assert db.get(inbox.InboxCandidate, row["id"]) is None
+        db.execute(update(inbox.SandboxJob).where(inbox.SandboxJob.task_id == row["id"]).values(
+            recover_after="2000-01-01T00:00:00+00:00"))
+        db.commit()
+    monkeypatch.setattr(inbox, "journal", original)
+    recovered = client.post(endpoint + "/recover", json=body, headers=HEADERS)
+    assert recovered.is_success and recovered.json()["receipt"]["status"] == "blocked"
+    assert client.get(route, headers=HEADERS).json() == [recovered.json()]
+    with inbox.SessionLocal() as db:
+        assert db.get(inbox.InboxCandidate, row["id"]) is None
+    assert len(provider["generations"]) == 1
+
+
+def test_insecure_sqlite_file_does_not_retain_extra_source(project, setup_inbox, provider):
+    client, _ = project
+    _, engine, _ = setup_inbox
+    Path(engine.url.database).chmod(0o644)
+    _, endpoint, body, row = create(client, provider)
+    result = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert result.is_success and result.json()["receipt"]["status"] == "review_ready"
+    with inbox.SessionLocal() as db:
+        assert db.get(inbox.InboxCandidate, row["id"]) is None
+        with pytest.raises(review_artifact.ReviewBlocked):
+            inbox.private_candidate_evidence(db, **_private_input(row))
+
+
+def test_candidate_cap_prevents_extra_retention(project, provider, monkeypatch):
+    client, _ = project
+    monkeypatch.setattr(inbox, "ARTIFACT_CAP", 0)
+    _, endpoint, body, row = create(client, provider)
+    result = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert result.is_success and result.json()["receipt"]["status"] == "review_ready"
+    with inbox.SessionLocal() as db:
+        assert db.get(inbox.InboxCandidate, row["id"]) is None
+
+
+def test_legacy_approval_does_not_silently_authorize_retention(project, provider):
+    client, _ = project
+    _, endpoint, _, row = create(client, provider, approve=False)
+    with inbox.SessionLocal() as db:
+        task = db.get(inbox.InboxTask, row["id"])
+        scope = dict(task.sandbox_job.scope)
+        scope["coding"] = dict(scope["coding"])
+        scope["coding"].pop("candidate_retention")
+        # Simulate an old pending task created before retention was added.
+        task.sandbox_job.scope = scope
+        task.digest = inbox.digest_for(task.id, task.session_id, task.project_id, task.checkout, task.action, scope)
+        digest = task.digest
+        db.commit()
+    body = {"digest": digest}
+    assert client.post(endpoint + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    result = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert result.is_success and result.json()["receipt"]["status"] == "review_ready"
+    with inbox.SessionLocal() as db:
+        assert db.get(inbox.InboxCandidate, row["id"]) is None

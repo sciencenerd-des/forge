@@ -115,3 +115,31 @@ transaction, bind a new one-shot approval to the actual image and trusted
 runner, and verify the pinned baseline and candidate separately in fresh
 isolated containers. Legacy receipts without private artifacts fail closed.
 Test and deployment readiness remain distinct.
+
+### Private candidate lifecycle
+
+A successful batch now yields a separate, bounded canonical candidate payload
+to the internal inbox completion transaction. Only the winning compare-and-set
+claim may insert the private record, in the same transaction as its receipt and
+Activity event. Blocked, cancelled, interrupted and rolled-back claims cannot
+publish source artifacts; replay does not regenerate or extend retention.
+No HTTP response, Activity event or public task shape contains the private tar.
+
+New scopes explicitly disclose and digest-bind the 24-hour retention policy;
+previously approved scopes without the policy remain review-only with no extra
+source storage. Retention is local-only: a regular SQLite database with no group/other file
+permissions is required; shared/remote SQL stores, insecure files, in-memory
+databases, special or nested edit targets and the 128-record capacity limit
+leave an ordinary review receipt without additional payload. The existing
+desktop runtime creates its SQLite database with umask 077. Payloads are
+bounded to 128 KiB, expire after 24 hours, and are removed on startup,
+maintenance ticks and successful retention; orphaned task/session payloads
+are also removed. Expiry blocks internal use even when cleanup is delayed.
+SQLite deletion is not guaranteed secure disk erasure, and the original review
+receipt still contains its previously visible patch. No model API key is stored.
+
+An internal lookup checks task, session and project ownership, exact approval,
+receipt and candidate digests and expiry before supplying inputs to the pure
+candidate verifier. It does not read unapproved project files at retention
+time. Reconstruction and actual test execution still require a later separate
+approval; this milestone adds no public route, test runner or automatic apply.
