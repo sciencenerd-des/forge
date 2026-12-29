@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -68,10 +68,10 @@ def wire():
             self.send_header("Content-Length", str(len(body)))
             for name, val in headers.items():
                 self.send_header(name, val)
-            self.end_headers()
             try:
+                self.end_headers()
                 self.wfile.write(body)
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionResetError):
                 pass
 
         def authenticated(self):
@@ -442,6 +442,7 @@ def _sidecar(workspace):
                 raise
         elif proc.stdin and not proc.stdin.closed:
             proc.stdin.close()
+        marker.unlink(missing_ok=True)
 
 
 def _new_restart_task(client, wire):
@@ -504,7 +505,7 @@ def test_strata_sidecar_crash_during_generation_never_replays(restart_workspace,
         assert client.post(endpoint + "/recover", json=body).status_code == 409
         # Expire the exact claim in the disposable database, avoiding a
         # 330-second sleep or shortening any production timeout.
-        with sqlite3.connect(state / "control.db") as db:
+        with closing(sqlite3.connect(state / "control.db")) as db, db:
             changed = db.execute(
                 "UPDATE inbox_sandbox_jobs SET recover_after=? WHERE task_id=? AND recover_after=?",
                 ("2000-01-01T00:00:00.000000+00:00", task, claimed["recover_after"]),
