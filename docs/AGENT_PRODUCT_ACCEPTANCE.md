@@ -143,3 +143,31 @@ receipt and candidate digests and expiry before supplying inputs to the pure
 candidate verifier. It does not read unapproved project files at retention
 time. Reconstruction and actual test execution still require a later separate
 approval; this milestone adds no public route, test runner or automatic apply.
+
+### Isolated baseline/candidate runner
+
+The next internal verification slice prepares a separate digest over the
+retained review's exact identity, pinned baseline/candidate and test archive
+hashes, local prebuilt image ID, fixed runner hash, separate run ID and
+expiration. It repeats reconstruction before launching and requires a
+caller-owned live one-shot claim checkpoint and bounded deadline. No
+model inference or working-tree writes are involved.
+
+The runner launches the original and candidate in separate freshly created
+Docker containers, verifies observed identity and isolation, passes only the
+hash-checked archive to fixed in-container pytest, and removes only owned
+containers with matching IDs/labels. Isolation is non-root, network-none,
+read-only root, no host mounts or fallback; tests run only inside the trusted
+image. Verified passing/failing exit markers with distinct container IDs and
+confirmed cleanup produce the four explicit comparison outcomes. No tests,
+timeouts, abnormal exits, mismatched evidence, denied isolation, cancellation
+or unconfirmed cleanup cannot be a passing result. A blocked baseline does not
+start candidate testing. These are test process observations, not a guarantee
+that code is correct or safe or that tests cannot be subverted.
+
+The runner is **internal only**: no HTTP endpoint, UI, approval issuance,
+durable test claim, automatic application or release is implemented yet.
+The next gate must integrate the operator's separate decision and durable
+claim/recovery with the retained artifact's lifecycle. Real Docker regression
+fixtures exercise failure-to-pass and no-tests outcomes in hosted CI; local
+mock tests exercise negative conditions. No user project or live model is used.

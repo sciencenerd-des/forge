@@ -32,8 +32,8 @@ def _matches(actual, expected):
             and hmac.compare_digest(actual, expected))
 
 
-def prepare(*, approval, receipt, artifact):
-    """Return immutable manifest and reconstructed test archive, in memory.
+def prepare_pair(*, approval, receipt, artifact):
+    """Return immutable manifest, pinned baseline and reconstructed archive in memory.
 
     Restrict the first verifier to small standalone projects. No test modules
     or startup hooks may be model-editable, even if a prior review allowed it.
@@ -101,11 +101,16 @@ def prepare(*, approval, receipt, artifact):
             "candidate_bytes": len(candidate), "targets": targets,
             "tests_sha256": review._sha(coding._tar(tests)), "limits": dict(LIMITS),
         }
-        return manifest, candidate
+        return manifest, raw, candidate
     except (ValueError, TypeError, KeyError, OSError, SyntaxError, RecursionError) as exc:
         if isinstance(exc, review.ReviewBlocked):
             raise
         raise review.ReviewBlocked("Candidate test artifact could not be verified") from None
+
+
+def prepare(*, approval, receipt, artifact):
+    manifest, _, candidate = prepare_pair(approval=approval, receipt=receipt, artifact=artifact)
+    return manifest, candidate
 
 
 def verify(*, approval, receipt, artifact, manifest, approved_digest):
