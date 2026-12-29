@@ -333,3 +333,17 @@ def test_batch_browser(project, setup_inbox, provider, monkeypatch):
         assert task.state == "complete" and task.receipt["status"] == "review_ready"
         assert len(task.receipt["review"]["changes"]) == 2
     assert len(provider["generations"]) == 1
+
+
+def test_batch_preflight_reports_auth_probe_http_403_accurately(project, provider, monkeypatch):
+    client, _ = project
+    _, endpoint, body, _ = create(client, provider)
+
+    def forbidden(self):
+        raise inbox.strata.local.LocalProviderHTTPError(403)
+
+    monkeypatch.setattr(inbox.strata.StrataProvider, "require_auth", forbidden)
+    resp = client.post(endpoint + "/preflight", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert resp.status_code == 424
+    assert "authentication probe returned HTTP 403" in resp.json()["detail"]
+    assert "rejected the local key" not in resp.json()["detail"]
