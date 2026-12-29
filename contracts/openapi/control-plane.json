@@ -997,6 +997,16 @@
               }
             ],
             "title": "Syntax Errors"
+          },
+          "verification_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationResultOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1498,6 +1508,16 @@
           "runner_sha256": {
             "title": "Runner Sha256",
             "type": "string"
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationScopeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1652,7 +1672,8 @@
               "sandbox.pytest_tests.v1",
               "sandbox.coding_goal.v1",
               "review.strata_python.v1",
-              "review.strata_python_batch.v1"
+              "review.strata_python_batch.v1",
+              "sandbox.verify_strata_batch.v1"
             ],
             "title": "Action",
             "type": "string"
@@ -1704,6 +1725,18 @@
               }
             ],
             "title": "Reasoning"
+          },
+          "source_review_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Review Id"
           },
           "target": {
             "anyOf": [
@@ -1930,6 +1963,301 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerificationManifestOut": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "baseline_sha256": {
+            "title": "Baseline Sha256",
+            "type": "string"
+          },
+          "candidate_bytes": {
+            "title": "Candidate Bytes",
+            "type": "integer"
+          },
+          "candidate_sha256": {
+            "title": "Candidate Sha256",
+            "type": "string"
+          },
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "contract_sha256": {
+            "title": "Contract Sha256",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "review_approval_digest": {
+            "title": "Review Approval Digest",
+            "type": "string"
+          },
+          "review_candidate_sha256": {
+            "title": "Review Candidate Sha256",
+            "type": "string"
+          },
+          "review_patch_sha256": {
+            "title": "Review Patch Sha256",
+            "type": "string"
+          },
+          "review_receipt_sha256": {
+            "title": "Review Receipt Sha256",
+            "type": "string"
+          },
+          "review_task_id": {
+            "format": "uuid",
+            "title": "Review Task Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "tests_sha256": {
+            "title": "Tests Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "contract_sha256",
+          "review_task_id",
+          "session_id",
+          "project_id",
+          "commit",
+          "review_approval_digest",
+          "review_receipt_sha256",
+          "review_candidate_sha256",
+          "review_patch_sha256",
+          "baseline_sha256",
+          "candidate_sha256",
+          "candidate_bytes",
+          "targets",
+          "tests_sha256",
+          "limits"
+        ],
+        "title": "VerificationManifestOut",
+        "type": "object"
+      },
+      "VerificationResultOut": {
+        "properties": {
+          "applied": {
+            "const": false,
+            "title": "Applied",
+            "type": "boolean"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "enum": [
+                  "failure_to_pass",
+                  "regression",
+                  "both_passed",
+                  "both_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationRunOut"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "scope_digest": {
+            "title": "Scope Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_digest",
+          "runs",
+          "applied"
+        ],
+        "title": "VerificationResultOut",
+        "type": "object"
+      },
+      "VerificationRunOut": {
+        "properties": {
+          "archive_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Sha256"
+          },
+          "cleanup": {
+            "enum": [
+              "removed",
+              "unconfirmed",
+              "not_attempted"
+            ],
+            "title": "Cleanup",
+            "type": "string"
+          },
+          "container_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Id"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "isolation_config_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isolation Config Verified"
+          },
+          "phase": {
+            "enum": [
+              "baseline",
+              "candidate"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "blocked",
+              "timeout",
+              "no_tests",
+              "test_error",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "status",
+          "reason",
+          "exit_code",
+          "container_id",
+          "cleanup"
+        ],
+        "title": "VerificationRunOut",
+        "type": "object"
+      },
+      "VerificationScopeOut": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "baseline_bytes": {
+            "title": "Baseline Bytes",
+            "type": "integer"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "image_id": {
+            "title": "Image Id",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/VerificationManifestOut"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "runner_sha256": {
+            "title": "Runner Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "run_id",
+          "expires_at",
+          "manifest",
+          "baseline_bytes",
+          "image_id",
+          "command",
+          "runner_sha256",
+          "limits"
+        ],
+        "title": "VerificationScopeOut",
         "type": "object"
       }
     },

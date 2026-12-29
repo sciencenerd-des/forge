@@ -119,6 +119,7 @@ jobs:
           pytest -q -s tests/test_inbox.py -k real_docker_inbox
           pytest -q -s tests/test_review_artifact.py -k real_docker_review
           pytest -q -s tests/test_batch_test_artifact.py -k real_docker_batch_verifier
+          pytest -q -s tests/test_batch_test_action.py -k real_docker_batch_inbox
       - uses: actions/setup-node@v5
         with:
           node-version: "22"

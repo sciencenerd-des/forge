@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 
 from . import batch_test_artifact as verifier
+from . import batch_test_runner as test_runner
 from . import coding_goal as coding
 from . import review_artifact as review
 from . import strata_batch as batch
@@ -53,6 +54,7 @@ from .repo_watch_schedule import project_checkout
 ACTION = "repo_watch.check_head.v1"
 STRATA_ACTIONS = {strata.ACTION, batch.ACTION}
 CODING_ACTIONS = {coding.ACTION, *STRATA_ACTIONS}
+VERIFY_ACTION = test_runner.ACTION
 router = APIRouter(prefix="/inbox", tags=["task inbox"])
 
 
@@ -279,12 +281,13 @@ class SessionInput(Input):
 
 class TaskInput(Input):
     id: UUID
-    action: Literal["repo_watch.check_head.v1", "sandbox.pytest_tests.v1", "sandbox.coding_goal.v1", "review.strata_python.v1", "review.strata_python_batch.v1"] = ACTION
+    action: Literal["repo_watch.check_head.v1", "sandbox.pytest_tests.v1", "sandbox.coding_goal.v1", "review.strata_python.v1", "review.strata_python_batch.v1", "sandbox.verify_strata_batch.v1"] = ACTION
     model: str | None = Field(default=None, min_length=1, max_length=512)
     target: str | None = Field(default=None, min_length=1, max_length=150)
     targets: list[str] | None = Field(default=None, min_length=2, max_length=3)
     endpoint: str | None = Field(default=None, min_length=1, max_length=64)
     reasoning: Literal["low", "medium", "high", "xhigh"] | None = None
+    source_review_id: UUID | None = None
 
 
 class ScopeInput(Input):
@@ -316,6 +319,37 @@ class CheckOut(BaseModel):
     exit_code: int
 
 
+class VerificationManifestOut(BaseModel):
+    action: str
+    contract_sha256: str
+    review_task_id: UUID
+    session_id: UUID
+    project_id: str
+    commit: str
+    review_approval_digest: str
+    review_receipt_sha256: str
+    review_candidate_sha256: str
+    review_patch_sha256: str
+    baseline_sha256: str
+    candidate_sha256: str
+    candidate_bytes: int
+    targets: list[str]
+    tests_sha256: str
+    limits: dict[str, int]
+
+
+class VerificationScopeOut(BaseModel):
+    action: str
+    run_id: UUID
+    expires_at: str
+    manifest: VerificationManifestOut
+    baseline_bytes: int
+    image_id: str
+    command: str
+    runner_sha256: str
+    limits: dict[str, int]
+
+
 class SandboxScopeOut(BaseModel):
     commit: str
     archive_sha256: str
@@ -325,6 +359,7 @@ class SandboxScopeOut(BaseModel):
     runner_sha256: str
     limits: dict[str, int]
     coding: dict[str, str | list[str] | None] | None = None
+    verification: VerificationScopeOut | None = None
 
 
 class SyntaxFailureOut(BaseModel):
@@ -332,6 +367,24 @@ class SyntaxFailureOut(BaseModel):
     path: str
     line: int
     column: int
+
+
+class VerificationRunOut(BaseModel):
+    phase: Literal["baseline", "candidate"]
+    status: Literal["passed", "failed", "blocked", "timeout", "no_tests", "test_error", "invalid"]
+    reason: str | None
+    exit_code: int | None
+    container_id: str | None
+    cleanup: Literal["removed", "unconfirmed", "not_attempted"]
+    archive_sha256: str | None = None
+    isolation_config_verified: bool | None = None
+
+
+class VerificationResultOut(BaseModel):
+    scope_digest: str
+    runs: list[VerificationRunOut]
+    applied: Literal[False]
+    comparison: Literal["failure_to_pass", "regression", "both_passed", "both_failed"] | None = None
 
 
 class ReceiptOut(BaseModel):
@@ -346,6 +399,7 @@ class ReceiptOut(BaseModel):
     review: dict | None = None
     syntax_errors: list[SyntaxFailureOut] | None = None
     cleanup: Literal["removed", "unconfirmed", "not_attempted"] | None = None
+    verification_result: VerificationResultOut | None = None
 
 
 class TaskOut(BaseModel):
@@ -510,6 +564,8 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
     session = require_session(db, session_id)
     key = str(body.id)
     targets = None
+    if (body.action == VERIFY_ACTION) != (body.source_review_id is not None):
+        raise HTTPException(422, "Verification requires one retained source review ID")
     if body.action in CODING_ACTIONS:
         if not body.model:
             raise HTTPException(422, "The model ID is required")
@@ -553,6 +609,16 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
                     scope = coding.prepare(checkout, reasoning=body.reasoning, target=body.target, **options)
             elif body.action == TEST_ACTION:
                 scope = prepare_scope(checkout)
+            elif body.action == VERIFY_ACTION:
+                evidence, source_expires = _verification_evidence(
+                    db, str(body.source_review_id), sid, project_id, checkout)
+                db.rollback()
+                expires = min(expires, source_expires)
+                _require_verification_time(expires)
+                scope = _verification_wrapper(test_runner.prepare_scope(
+                    evidence, run_id=key, expires_at=expires))
+        except review.ReviewBlocked:
+            raise HTTPException(409, "Retained review or verification scope unavailable") from None
         except ScopeUnavailable as exc:
             raise HTTPException(409, str(exc)) from None
         row = InboxTask(id=key, session_id=sid, project_id=project_id,
@@ -572,6 +638,9 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
             existing = db.get(InboxTask, key)
     if existing is None or existing.session_id != session.id or existing.action != body.action:
         raise HTTPException(409, "Task request ID already used with different scope")
+    if body.action == VERIFY_ACTION and (
+            existing.sandbox_job.scope["verification"]["manifest"]["review_task_id"] != str(body.source_review_id)):
+        raise HTTPException(409, "Task request ID already used with different source review")
     if body.action in CODING_ACTIONS:
         options = existing.sandbox_job.scope["coding"]
         if (options["model"] != body.model
@@ -583,13 +652,46 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
     return task_public(existing)
 
 
+def _verification_wrapper(scope: dict) -> dict:
+    return {"commit": scope["manifest"]["commit"], "archive_sha256": scope["manifest"]["baseline_sha256"],
+            "archive_bytes": scope["baseline_bytes"], "image_id": scope["image_id"],
+            "command": scope["command"], "runner_sha256": scope["runner_sha256"],
+            "limits": dict(scope["limits"]), "verification": scope}
+
+
+def _verification_evidence(db, source_id, sid, project, checkout):
+    evidence = private_candidate_evidence(db, task_id=source_id, session_id=sid, project_id=project)
+    if evidence["approval"]["checkout"] != checkout:
+        raise review.ReviewBlocked("Source review checkout changed")
+    return evidence, db.get(InboxCandidate, source_id).expires_at
+
+
+def _require_verification_time(expires):
+    if datetime.fromisoformat(expires) <= datetime.now(UTC) + timedelta(seconds=test_runner.MAX_CLAIM_SECONDS):
+        raise review.ReviewBlocked("Insufficient time on retained review")
+
+
+def _verification_scope_matches(row, scope):
+    try:
+        value = scope["verification"]
+        manifest = value["manifest"]
+        return (value["action"] == VERIFY_ACTION and value["run_id"] == row.id
+                and value["expires_at"] == row.expires_at and manifest["session_id"] == row.session_id
+                and manifest["project_id"] == row.project_id and manifest["review_task_id"] != row.id
+                and _verification_wrapper(value) == scope)
+    except (KeyError, TypeError):
+        return False
+
+
 def check_scope(row: InboxTask, digest: str) -> None:
     scope = row.sandbox_job.scope if row.sandbox_job else None
     meta = scope.get("coding") if isinstance(scope, dict) else None
     is_coding = row.action in CODING_ACTIONS
     is_strata = row.action in STRATA_ACTIONS
     is_batch = row.action == batch.ACTION
-    if (row.action not in {ACTION, TEST_ACTION, *CODING_ACTIONS} or (row.action != ACTION) != (scope is not None)
+    if (row.action not in {ACTION, TEST_ACTION, VERIFY_ACTION, *CODING_ACTIONS} or (row.action != ACTION) != (scope is not None)
+            or (row.action == VERIFY_ACTION) != (isinstance(scope, dict) and "verification" in scope)
+            or (row.action == VERIFY_ACTION and not _verification_scope_matches(row, scope))
             or is_coding != isinstance(meta, dict)
             or (is_coding and (
                 meta.get("run_id") != row.id or meta.get("goal_id") != row.session_id
@@ -755,6 +857,16 @@ def _launch(session_id, task_id, body, db, key):
             raise HTTPException(409, "A current action-specific approval is required")
         if checkout_for(row.project_id) != row.checkout:
             raise HTTPException(409, "Registered checkout changed; create a new task")
+        if row.action == VERIFY_ACTION:
+            try:
+                _require_verification_time(row.expires_at)
+                _, source_expires = _verification_evidence(
+                    db, row.sandbox_job.scope["verification"]["manifest"]["review_task_id"],
+                    row.session_id, row.project_id, row.checkout)
+                if source_expires < row.expires_at:
+                    raise review.ReviewBlocked("Retained review expiry changed")
+            except review.ReviewBlocked:
+                raise HTTPException(409, "Retained review unavailable or expired") from None
     # Hold the write transaction across the bounded read-only check. Competing
     # requests cannot claim the same task concurrently; worker interruption
     # before commit rolls the claim back. A read may repeat after a crash,
@@ -791,6 +903,12 @@ def _launch(session_id, task_id, body, db, key):
         if row.expires_at <= now():
             db.rollback()
             raise HTTPException(409, "Approval expired. Review and approve a new scope.")
+    if row.action == VERIFY_ACTION:
+        try:
+            _require_verification_time(row.expires_at)
+        except review.ReviewBlocked:
+            db.rollback()
+            raise HTTPException(409, "Insufficient time on verification approval") from None
     if row.action != ACTION:
         return execute_sandbox_claim(db, row, stamp, key, prepared)
     receipt = {"id": row.id, "project_id": row.project_id, "created_at": now(),
@@ -812,11 +930,12 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
     job.claimed_at = stamp
     review_only = row.action in STRATA_ACTIONS
     batch_review = row.action == batch.ACTION
-    seconds = job.scope["limits"]["claim_seconds"] if key is not None else 120
+    verification = row.action == VERIFY_ACTION
+    seconds = job.scope["limits"]["claim_seconds"] if key is not None or verification else 120
     stop = time.monotonic() + seconds
     job.recover_after = (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat(timespec="microseconds")
     scope, task_id, checkout, deadline = dict(job.scope), row.id, row.checkout, job.recover_after
-    digest, project = row.digest, row.project_id
+    digest, project, sid = row.digest, row.project_id, row.session_id
     journal(db, row, "claim_committed", stamp)
     db.commit()
 
@@ -841,17 +960,39 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
                 execute = strata.execute if review_only else coding.execute
                 result = execute(scope, digest, key, checkpoint, prepared)
             checkpoint()
+        elif verification:
+            checkpoint()
+            if checkout_for(project) != checkout:
+                raise review.ReviewBlocked("Registered checkout changed")
+            inner = scope["verification"]
+            with SessionLocal() as reader:
+                evidence, source_expires = _verification_evidence(
+                    reader, inner["manifest"]["review_task_id"], sid, project, checkout)
+                if source_expires < inner["expires_at"]:
+                    raise review.ReviewBlocked("Retained review expiry changed")
+            report = test_runner.run(inner, review.digest(inner), evidence,
+                                     claim_deadline=deadline, checkpoint=checkpoint)
+            checkpoint()
+            details = VerificationResultOut.model_validate(report).model_dump(exclude_unset=True)
+            # Tests never publish source bytes; project code's output is suppressed.
+            result = {"status": report["status"], "reason": report["reason"], "commit": scope["commit"],
+                      "sandbox": scope, "checks": [
+                          {"name": item["phase"], "exit_code": item["exit_code"]}
+                          for item in details["runs"] if item["exit_code"] is not None
+                      ], "verification_result": details}
+            ReceiptOut.model_validate({"id": task_id, "project_id": project, "created_at": now(), **result})
         else:
             result = run_pinned(checkout, scope, task_id, deadline)
     except coding.Stopped:
-        result = blocked(scope, "Coding claim cancelled or timed out. Outcome unknown.",
+        result = blocked(scope, "Verification claim cancelled or timed out. Outcome unknown." if verification
+                         else "Coding claim cancelled or timed out. Outcome unknown.",
                          "not_attempted" if review_only else "unconfirmed")
     except Exception:
         if review_only:
             result = blocked(scope, "Static review stopped without a verified patch.")
         else:
             result = blocked(scope, "Sandbox runner failed without verified evidence",
-                             "unconfirmed" if key is not None else cleanup_owned_container(scope, task_id))
+                             "unconfirmed" if key is not None or verification else cleanup_owned_container(scope, task_id))
     receipt = {"id": task_id, "project_id": project, "created_at": now(), **result}
     completed = now()
     saved = db.execute(update(InboxTask).where(
@@ -873,7 +1014,7 @@ def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
             db: Session = Depends(db_session)) -> dict:
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
-    if row.action not in {TEST_ACTION, *CODING_ACTIONS}:
+    if row.action not in {TEST_ACTION, VERIFY_ACTION, *CODING_ACTIONS}:
         raise HTTPException(409, "Only interrupted sandbox claims can be recovered")
     if row.state == "complete":
         return task_public(row)
@@ -887,8 +1028,8 @@ def recover(session_id: UUID, task_id: UUID, body: ScopeInput,
 def cancel(session_id: UUID, task_id: UUID, body: ScopeInput, db: Session = Depends(db_session)) -> dict:
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
-    if row.action not in CODING_ACTIONS or row.state != "checking":
-        raise HTTPException(409, "No active coding claim")
+    if row.action not in {*CODING_ACTIONS, VERIFY_ACTION} or row.state != "checking":
+        raise HTTPException(409, "No active coding or verification claim")
     reason = ("Cancellation requested. No patch will be published for this claim."
               if row.action in STRATA_ACTIONS else "Cancellation requested. In-flight work and cleanup unconfirmed.")
     return _interrupt(db, row, body, reason, "cancel_requested")
@@ -897,7 +1038,7 @@ def cancel(session_id: UUID, task_id: UUID, body: ScopeInput, db: Session = Depe
 def _interrupt(db, row, body, reason, event_kind):
     if row.action in STRATA_ACTIONS:
         cleanup = "not_attempted"
-    elif row.action == coding.ACTION:
+    elif row.action in {coding.ACTION, VERIFY_ACTION}:
         cleanup = "unconfirmed"
     else:
         cleanup = cleanup_owned_container(row.sandbox_job.scope, row.id)

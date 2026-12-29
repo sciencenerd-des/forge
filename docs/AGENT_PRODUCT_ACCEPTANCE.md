@@ -171,3 +171,29 @@ The next gate must integrate the operator's separate decision and durable
 claim/recovery with the retained artifact's lifecycle. Real Docker regression
 fixtures exercise failure-to-pass and no-tests outcomes in hosted CI; local
 mock tests exercise negative conditions. No user project or live model is used.
+
+### Durable separate test claim (backend)
+
+A new authenticated inbox action, `sandbox.verify_strata_batch.v1`, accepts
+only a source review ID from the same goal, project and registered checkout;
+no model options or raw source are accepted. Requesting the action explicitly
+prepares a bounded scope with independent committed tests and the exact
+retained review and sandbox image/runner identity. The new task has its own
+digest, decision, expiration (no later than the retained candidate expiry),
+and one-shot launch claim. Creating or approving it does not run tests.
+Before claiming, Forge checks the retained source still exists, matches the
+review receipt and has enough time left. The runner repeats preparation
+after the atomic claim commit and checks live cancellation/claim state through
+both stages. A completed claim returns its stored receipt on replay. A lost
+worker or cancellation seals the task as blocked, never reruns it, and does
+not falsely confirm container cleanup. The bounded container watchdog remains
+in force; interrupted cleanup can remain unconfirmed.
+
+The typed response exposes phase status, matching exit evidence, container
+identity, archive hash, cleanup, and comparison only, with no private tar,
+model credential or raw test output. Existing reviews retain their original
+receipts. This backend exposes the authenticated action, not a desktop UI
+button; the Rust bridge, frontend affordance, and packaged end-to-end test
+are still subsequent milestones. Synthetic provider fixtures exercise the
+API decision, cancellation, recovery and replay. A real Docker inbox regression
+is included in hosted CI; no live model or user project is involved.
