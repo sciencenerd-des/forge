@@ -9,7 +9,6 @@ import time
 from typing import Literal
 from uuid import UUID
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import SessionLocal
@@ -186,6 +185,8 @@ async def explain(client, request, result, key):
 
 
 async def inspect_local(request: LocalRequest, key: str) -> LocalResult:
+    import httpx
+
     start = time.monotonic()
     result = LocalResult()
     try:

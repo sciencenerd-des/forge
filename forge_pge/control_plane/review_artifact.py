@@ -160,7 +160,7 @@ def _files(archive: bytes) -> dict[str, tuple[bytes, int]]:
                     raise ReviewBlocked("Truncated archive file")
                 files[name] = (content, 0o755 if entry.mode & 0o111 else 0o644)
             tail = archive[tar.offset:]
-            if len(tail) < 1024 or any(tail) or len(archive) % 512:
+            if len(tail) < 1024 or tail.lstrip(b"\x00") or len(archive) % 512:
                 raise ReviewBlocked("Archive has invalid end padding or trailing data")
         # Reject file/directory aliases even where directories are implicit.
         all_dirs: dict[str, str] = {}
@@ -181,12 +181,20 @@ def _files(archive: bytes) -> dict[str, tuple[bytes, int]]:
     return files
 
 
+_NON_PRINTABLE_ASCII = re.compile(r"[^\x20-\x7e\n\t]")
+
+
 def _text(content: bytes) -> list[str]:
     try:
         text = content.decode("utf-8", errors="strict")
     except UnicodeError:
         raise ReviewBlocked("Changed binary or non-UTF-8 file") from None
-    if any(not c.isprintable() and c not in ("\n", "\t") for c in text):
+    bad = (
+        _NON_PRINTABLE_ASCII.search(text) is not None
+        if text.isascii()
+        else any(not c.isprintable() and c not in ("\n", "\t") for c in text)
+    )
+    if bad:
         raise ReviewBlocked("Changed file contains unsupported control characters")
     lines = text.splitlines(keepends=True)
     if len(lines) > MAX_TEXT_LINES:
@@ -227,10 +235,13 @@ def compare_static_archives(baseline: bytes, candidate: bytes, scope: dict) -> d
 
 
 def _compare_text(baseline: bytes, candidate: bytes, scope: dict,
-                  *, baseline_sha: str | None = None) -> dict[str, Any]:
+                  *, baseline_sha: str | None = None,
+                  old_files: dict[str, tuple[bytes, int]] | None = None,
+                  new_files: dict[str, tuple[bytes, int]] | None = None) -> dict[str, Any]:
     if baseline_sha is None:
         baseline_sha = _sha(baseline)
-    old, new = _files(baseline), _files(candidate)
+    old = _files(baseline) if old_files is None else old_files
+    new = _files(candidate) if new_files is None else new_files
     paths = sorted(set(old) | set(new))
     changed = [name for name in paths if old.get(name) != new.get(name)]
     if len(changed) > MAX_CHANGED:

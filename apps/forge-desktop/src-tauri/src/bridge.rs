@@ -25,6 +25,109 @@ pub enum TaskOperation {
     Cancel,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceKey {
+    ExportFormat,
+    AnswerLength,
+    CodeStyle,
+    Language,
+}
+
+impl PreferenceKey {
+    fn path(self) -> &'static str {
+        match self {
+            Self::ExportFormat => "export_format",
+            Self::AnswerLength => "answer_length",
+            Self::CodeStyle => "code_style",
+            Self::Language => "language",
+        }
+    }
+
+    fn allows(self, value: PreferenceValue) -> bool {
+        matches!(
+            (self, value),
+            (
+                Self::ExportFormat,
+                PreferenceValue::Csv
+                    | PreferenceValue::Xlsx
+                    | PreferenceValue::Json
+                    | PreferenceValue::Markdown
+            ) | (
+                Self::AnswerLength,
+                PreferenceValue::Concise | PreferenceValue::Balanced | PreferenceValue::Detailed
+            ) | (
+                Self::CodeStyle,
+                PreferenceValue::Readable | PreferenceValue::Minimal
+            ) | (
+                Self::Language,
+                PreferenceValue::English | PreferenceValue::Bengali | PreferenceValue::Hindi
+            )
+        )
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceValue {
+    Csv,
+    Xlsx,
+    Json,
+    Markdown,
+    Concise,
+    Balanced,
+    Detailed,
+    Readable,
+    Minimal,
+    English,
+    Bengali,
+    Hindi,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreferenceWrite {
+    value: PreferenceValue,
+    expected_revision: u32,
+    expires_in_days: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryReference {
+    key: PreferenceKey,
+    revision: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemorySelection {
+    project_id: String,
+    preferences: Vec<MemoryReference>,
+}
+
+fn validate_task_memory(body: &Value) -> Result<(), &'static str> {
+    if let Some(raw) = body.get("memory").filter(|value| !value.is_null()) {
+        if body.get("action").and_then(Value::as_str) != Some("review.strata_python_batch.v1") {
+            return Err("Memory is available only for a Strata batch review.");
+        }
+        let selection: MemorySelection =
+            serde_json::from_value(raw.clone()).map_err(|_| "Invalid memory selection.")?;
+        path_id(&selection.project_id)?;
+        let refs = &selection.preferences;
+        if refs.is_empty()
+            || refs.len() > 4
+            || refs.iter().enumerate().any(|(i, reference)| {
+                !(1..=2_147_483_647).contains(&reference.revision)
+                    || refs[..i].iter().any(|previous| previous.key == reference.key)
+            })
+        {
+            return Err("Invalid memory revision selection.");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -40,6 +143,9 @@ pub enum Request {
     Tasks {
         session: Uuid,
     },
+    Events {
+        session: Uuid,
+    },
     CreateTask {
         session: Uuid,
         body: Value,
@@ -50,6 +156,19 @@ pub enum Request {
         operation: TaskOperation,
         body: Value,
         provider: Option<Provider>,
+    },
+    Preferences {
+        project: String,
+    },
+    SavePreference {
+        project: String,
+        key: PreferenceKey,
+        body: PreferenceWrite,
+    },
+    ForgetPreference {
+        project: String,
+        key: PreferenceKey,
+        expected_revision: u32,
     },
     Receipts {},
     Schedules {},
@@ -113,11 +232,15 @@ impl Request {
                 write(Method::POST, "/inbox/sessions".into(), Some(body))
             }
             Self::Tasks { session } => read(&format!("/inbox/sessions/{session}/tasks")),
-            Self::CreateTask { session, body } => write(
-                Method::POST,
-                format!("/inbox/sessions/{session}/tasks"),
-                Some(body),
-            ),
+            Self::Events { session } => read(&format!("/inbox/sessions/{session}/events")),
+            Self::CreateTask { session, body } => {
+                validate_task_memory(&body)?;
+                write(
+                    Method::POST,
+                    format!("/inbox/sessions/{session}/tasks"),
+                    Some(body),
+                )
+            }
             Self::Task {
                 session,
                 task,
@@ -147,6 +270,44 @@ impl Request {
                         Some(body),
                     )
                 }
+            }
+            Self::Preferences { project } => {
+                read(&format!("/memory/projects/{}", path_id(&project)?))
+            }
+            Self::SavePreference { project, key, body } => {
+                if !key.allows(body.value) {
+                    return Err("Invalid preference value for this key.");
+                }
+                if body.expected_revision > 2_147_483_646
+                    || body
+                        .expires_in_days
+                        .is_some_and(|days| !(1..=365).contains(&days))
+                {
+                    return Err("Invalid preference revision or expiry.");
+                }
+                write(
+                    Method::PUT,
+                    format!("/memory/projects/{}/{}", path_id(&project)?, key.path()),
+                    Some(serde_json::to_value(body).map_err(|_| "Invalid preference.")?),
+                )
+            }
+            Self::ForgetPreference {
+                project,
+                key,
+                expected_revision,
+            } => {
+                if !(1..=2_147_483_646).contains(&expected_revision) {
+                    return Err("Invalid preference revision.");
+                }
+                write(
+                    Method::DELETE,
+                    format!(
+                        "/memory/projects/{}/{}?expected_revision={expected_revision}",
+                        path_id(&project)?,
+                        key.path()
+                    ),
+                    None,
+                )
             }
             Self::Receipts {} => read("/repo-watch/receipts"),
             Self::Schedules {} => read("/repo-watch/schedules"),
@@ -259,11 +420,139 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_memory_selection_accepts_only_typed_references() {
+        let session = Uuid::nil();
+        let body = serde_json::json!({
+            "id": Uuid::from_u128(2), "action": "review.strata_python_batch.v1",
+            "memory": {"project_id": "fixture", "preferences": [{"key":"export_format","revision":1}]}
+        });
+        let route = Request::CreateTask { session, body: body.clone() }.route().unwrap();
+        assert_eq!(route.body, Some(body.clone()));
+        assert!(route.provider.is_none());
+        for invalid in [
+            serde_json::json!({"project_id":"../other","preferences":[{"key":"export_format","revision":1}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[{"key":"export_format","revision":1,"value":"csv"}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[{"key":"export_format","revision":0}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[{"key":"language","revision":1},{"key":"language","revision":2}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[]}),
+        ] {
+            let mut bad = body.clone();
+            bad["memory"] = invalid;
+            assert!(Request::CreateTask { session, body: bad }.route().is_err());
+        }
+        let mut bad = body;
+        bad["action"] = serde_json::json!("repo_watch.check_head.v1");
+        assert!(Request::CreateTask { session, body: bad }.route().is_err());
+    }
+
+    #[test]
+    fn candidate_verification_uses_existing_keyless_task_operations() {
+        let session = Uuid::from_u128(1);
+        let task = Uuid::from_u128(2);
+        let source = Uuid::from_u128(3);
+        let body = serde_json::json!({
+            "id": task, "action": "sandbox.verify_strata_batch.v1", "source_review_id": source
+        });
+        let create = Request::CreateTask {
+            session,
+            body: body.clone(),
+        }
+        .route()
+        .unwrap();
+        assert_eq!(create.path, format!("/inbox/sessions/{session}/tasks"));
+        assert_eq!(create.method, Method::POST);
+        assert_eq!(create.body, Some(body));
+        assert!(create.provider.is_none());
+        for (operation, suffix) in [
+            (TaskOperation::Run, "run"),
+            (TaskOperation::Cancel, "cancel"),
+            (TaskOperation::Recover, "recover"),
+        ] {
+            let route = Request::Task {
+                session,
+                task,
+                operation,
+                body: Value::Null,
+                provider: None,
+            }
+            .route()
+            .unwrap();
+            assert_eq!(
+                route.path,
+                format!("/inbox/sessions/{session}/tasks/{task}/{suffix}")
+            );
+            assert!(route.provider.is_none());
+        }
+        assert!(Request::Task {
+            session,
+            task,
+            operation: TaskOperation::Run,
+            body: Value::Null,
+            provider: Some(Provider::Strata)
+        }
+        .route()
+        .is_err());
+    }
+
+    #[test]
+    fn preference_operations_are_typed_local_and_keyless() {
+        let list: Request =
+            serde_json::from_str(r#"{"op":"preferences","project":"fixture"}"#).unwrap();
+        let route = list.route().unwrap();
+        assert_eq!(route.method, Method::GET);
+        assert_eq!(route.path, "/memory/projects/fixture");
+        assert!(route.provider.is_none());
+        let write: Request = serde_json::from_value(serde_json::json!({
+            "op": "save_preference", "project": "fixture", "key": "export_format",
+            "body": {"value": "csv", "expected_revision": 0, "expires_in_days": 7}
+        }))
+        .unwrap();
+        let route = write.route().unwrap();
+        assert_eq!(route.method, Method::PUT);
+        assert_eq!(route.path, "/memory/projects/fixture/export_format");
+        assert_eq!(route.body.unwrap()["value"], "csv");
+        assert!(route.provider.is_none());
+        let forget: Request = serde_json::from_str(
+            r#"{"op":"forget_preference","project":"fixture","key":"export_format","expected_revision":1}"#,
+        )
+        .unwrap();
+        let route = forget.route().unwrap();
+        assert_eq!(route.method, Method::DELETE);
+        assert_eq!(
+            route.path,
+            "/memory/projects/fixture/export_format?expected_revision=1"
+        );
+        assert!(route.body.is_none() && route.provider.is_none());
+        for invalid in [
+            r#"{"op":"preferences","project":"fixture","provider":"strata"}"#,
+            r#"{"op":"save_preference","project":"fixture","key":"url","body":{"value":"csv","expected_revision":0}}"#,
+            r#"{"op":"save_preference","project":"fixture","key":"export_format","body":{"value":"secret","expected_revision":0}}"#,
+            r#"{"op":"save_preference","project":"fixture","key":"export_format","body":{"value":"csv","expected_revision":0,"source":"model"}}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(invalid).is_err());
+        }
+        assert!(Request::Preferences {
+            project: "../health".into()
+        }
+        .route()
+        .is_err());
+        assert!(Request::ForgetPreference {
+            project: "fixture".into(),
+            key: PreferenceKey::ExportFormat,
+            expected_revision: 0,
+        }
+        .route()
+        .is_err());
+    }
+
+    #[test]
     fn request_is_an_operation_not_a_url_or_legacy_run() {
         for invalid in [
             r#"{"op":"projects","url":"https://invalid.test"}"#,
             r#"{"op":"start_run","body":{}}"#,
             r#"{"op":"tasks","session":"../../health"}"#,
+            r#"{"op":"events","session":"../../health"}"#,
+            r#"{"op":"events","session":"00000000-0000-4000-8000-000000000001","url":"https://invalid.test"}"#,
             r#"{"op":"local_model","key":"do-not-forward"}"#,
         ] {
             assert!(
@@ -277,9 +566,19 @@ mod tests {
         }
         .route()
         .is_err());
+        let session = Uuid::nil();
+        let route = Request::Events { session }.route().unwrap();
+        assert_eq!(route.path, format!("/inbox/sessions/{session}/events"));
+        assert_eq!(route.method, Method::GET);
+        assert!(route.body.is_none() && route.provider.is_none());
         assert_eq!(
             (Request::Projects {}).route().unwrap().path,
             "/runtime/projects"
         );
+        let mismatched: Request = serde_json::from_str(
+            r#"{"op":"save_preference","project":"fixture","key":"export_format","body":{"value":"hindi","expected_revision":0}}"#,
+        )
+        .unwrap();
+        assert!(mismatched.route().is_err());
     }
 }

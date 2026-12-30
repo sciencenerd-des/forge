@@ -81,8 +81,11 @@ ROUTES = {
     "/repo-watch/projects/{project_id}/schedule": {"PUT", "DELETE"},
     "/repo-watch/projects/{project_id}/check": {"POST"},
     "/repo-watch/local-model": {"POST"},
+    "/memory/projects/{project_id}": {"GET"},
+    "/memory/projects/{project_id}/{key}": {"PUT", "DELETE"},
     "/inbox/sessions": {"GET", "POST"},
     "/inbox/sessions/{session_id}/tasks": {"GET", "POST"},
+    "/inbox/sessions/{session_id}/events": {"GET"},
     **{"/inbox/sessions/{session_id}/tasks/{task_id}/" + name: {"POST"}
        for name in ("decision", "revoke", "recover", "run", "preflight", "code", "cancel")},
 }
@@ -130,12 +133,18 @@ def application(config, listener, ready_path):
         "runtime_profile": profile,
     }
     app = api.app
-    patterns = [(compile_path(path)[0], methods) for path, methods in ROUTES.items()]
+    exact_routes = {path: methods for path, methods in ROUTES.items() if "{" not in path}
+    pattern_routes = [(compile_path(path)[0], methods) for path, methods in ROUTES.items() if "{" in path]
 
     @app.middleware("http")
     async def desktop_routes(request: Request, call_next):
-        if not any(request.method in methods and pattern.fullmatch(request.url.path)
-                   for pattern, methods in patterns):
+        path, method = request.url.path, request.method
+        allowed = exact_routes.get(path)
+        if allowed is not None:
+            ok = method in allowed
+        else:
+            ok = any(method in methods and pattern.fullmatch(path) for pattern, methods in pattern_routes)
+        if not ok:
             return JSONResponse({"detail": "Route unavailable in desktop mode."}, status_code=404)
         return await call_next(request)
 
@@ -188,6 +197,7 @@ def main():
         raise SystemExit("Desktop runtime must start with cwd set to FORGE_HOME.")
     os.environ["FORGE_CONTROL_DATABASE_URL"] = "sqlite:///./control.db"
     os.environ["DATABASE_URL"] = "sqlite:///./control.db"
+    os.environ["FORGE_CONTROL_DESKTOP_ONLY"] = "1"
     raw = _read_config_bytes(os.environ["FORGE_DESKTOP_CONFIG"])
     config = DesktopConfig.model_validate_json(raw)
     ready = Path(os.environ["FORGE_DESKTOP_READY"])

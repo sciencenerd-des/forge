@@ -78,6 +78,13 @@
     }
     await wait(() => text('p', 'Test status is not run'))
     await checkUsage()
+    const activity = await wait(() => document.querySelector('[aria-labelledby="activity-heading"]'))
+    await wait(() => text('[aria-labelledby="activity-heading"] li', 'Receipt saved'))
+    if (activity.querySelectorAll('li').length !== 4 ||
+        !text('[aria-labelledby="activity-heading"] li', 'Execution claim saved') ||
+        !text('[aria-labelledby="activity-heading"] li', 'Approval recorded')) {
+      throw new Error('Native relaunch did not render the recorded activity trail')
+    }
     await checkProfile()
     if (document.querySelector('input[type=password]')) throw new Error('Credential field in desktop webview')
     await signal(!reloaded ?

@@ -41,6 +41,23 @@ jobs:
           .desktop-runtime/bin/python -m pip check
           .desktop-runtime/bin/python -I -B -c 'from forge_pge.control_plane.desktop import runtime_profile; p = runtime_profile(); assert p["kind"] == "desktop-only" and not p["orjson_available"]'
           FORGE_EXPECT_DESKTOP_ONLY=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// .desktop-runtime/bin/python -m pytest -q tests/test_desktop_sidecar.py tests/test_desktop_runtime_profile.py tests/test_strata_review.py
+      - name: Verify previous wheel profile, seven-day recovery and rollback
+        timeout-minutes: 5
+        run: |
+          previous=635843dd9b5a4515718f1644765dd55109773241
+          trap 'git worktree remove --force "$RUNNER_TEMP/forge-previous" 2>/dev/null || true' EXIT
+          git fetch --no-tags --depth=1 origin "$previous"
+          git worktree add --detach "$RUNNER_TEMP/forge-previous" "$previous"
+          python "$RUNNER_TEMP/forge-previous/scripts/build_desktop_runtime.py" --outdir "$RUNNER_TEMP/previous-dist"
+          python -m venv "$RUNNER_TEMP/previous-runtime"
+          "$RUNNER_TEMP/previous-runtime/bin/python" -m pip install "$RUNNER_TEMP/previous-dist"/forge_pge_desktop_runtime-*.whl
+          "$RUNNER_TEMP/previous-runtime/bin/python" -m pip check
+          FORGE_UPGRADE_PREVIOUS_PYTHON="$RUNNER_TEMP/previous-runtime/bin/python" \
+            FORGE_EXPECT_DESKTOP_ONLY=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// \
+            .desktop-runtime/bin/python -m pytest -q tests/test_strata_review.py -k previous_wheel_upgrade
+      - name: Exercise batch review through the installed isolated sidecar
+        run: |
+          FORGE_BATCH_SIDECAR=1 DATABASE_URL=sqlite:// FORGE_CONTROL_DATABASE_URL=sqlite:// .desktop-runtime/bin/python -m pytest -q tests/test_strata_batch.py -k actual_installed_sidecar
       - name: Exercise the Rust supervisor against the real isolated sidecar
         run: |
           FORGE_DESKTOP_TEST_PYTHON="$PWD/.desktop-runtime/bin/python" cargo test --locked --no-default-features --lib \

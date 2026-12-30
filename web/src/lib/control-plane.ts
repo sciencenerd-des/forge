@@ -57,7 +57,22 @@ export interface InboxSession {
   created_at: string
 }
 
-export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1'
+export interface InboxEvent {
+  sequence: number
+  task_id: string
+  kind: 'requested' | 'approved' | 'denied' | 'revoked' | 'claim_committed' | 'completed' | 'cancel_requested' | 'interrupted_resolved'
+  occurred_at: string
+  scope_digest: string
+  receipt_status: WatchReceipt['status'] | null
+}
+
+export interface InboxEventPage {
+  schema_version: 1
+  events: InboxEvent[]
+  older_before: number | null
+}
+
+export type InboxAction = 'repo_watch.check_head.v1' | 'sandbox.pytest_tests.v1' | 'sandbox.coding_goal.v1' | 'review.strata_python.v1' | 'review.strata_python_batch.v1' | 'sandbox.verify_strata_batch.v1'
 
 export interface CodingPreflight {
   digest: string
@@ -67,11 +82,71 @@ export interface CodingPreflight {
   request_limit: number
 }
 
+export interface MemoryReference {
+  key: PreferenceKey
+  revision: number
+}
+
+export interface MemorySelection {
+  project_id: string
+  preferences: MemoryReference[]
+}
+
 export interface CodingOptions {
   model: string
-  target: string
+  target?: string
+  targets?: string[]
   reasoning: string | null
   endpoint?: string
+  memory?: MemorySelection
+}
+
+export interface VerificationOptions {
+  source_review_id: string
+}
+
+export interface VerificationScope {
+  action: 'sandbox.verify_strata_batch.v1'
+  run_id: string
+  expires_at: string
+  manifest: {
+    review_task_id: string
+    session_id: string
+    project_id: string
+    commit: string
+    review_approval_digest: string
+    review_receipt_sha256: string
+    review_candidate_sha256: string
+    review_patch_sha256: string
+    baseline_sha256: string
+    candidate_sha256: string
+    candidate_bytes: number
+    targets: string[]
+    tests_sha256: string
+    contract_sha256: string
+    limits: Record<string, number>
+  }
+  baseline_bytes: number
+  image_id: string
+  command: string
+  runner_sha256: string
+  limits: Record<string, number>
+}
+
+export interface VerificationResult {
+  scope_digest: string
+  applied: false
+  comparison?: 'failure_to_pass' | 'regression' | 'both_passed' | 'both_failed' | null
+  runs: {
+    phase: 'baseline' | 'candidate'
+    status: 'passed' | 'failed' | 'blocked' | 'timeout' | 'no_tests' | 'test_error' | 'invalid'
+    reason: string | null
+    exit_code: number | null
+    container_id: string | null
+    cleanup: 'removed' | 'unconfirmed' | 'not_attempted'
+    archive_sha256?: string | null
+    isolation_config_verified?: boolean | null
+  }[]
 }
 
 interface CodingScope extends CodingOptions {
@@ -81,7 +156,11 @@ interface CodingScope extends CodingOptions {
   endpoint: string
   provider?: 'strata'
   dialect?: string
-  execution?: 'static_review_only'
+  execution?: 'static_review_only' | 'static_batch_review_only'
+  candidate_retention?: 'private_sqlite_candidate_24h_v1'
+  memory_project?: string
+  memory_refs?: string[]
+  memory_policy?: 'explicit_revision_projection_v1'
   candidate_runner_sha256: string
   prompt_sha256: string
 }
@@ -108,6 +187,7 @@ interface CodingReview {
 }
 export interface SandboxScope {
   coding?: CodingScope | null
+  verification?: VerificationScope | null
   commit: string
   archive_sha256: string
   archive_bytes: number
@@ -130,7 +210,7 @@ export interface InboxTask {
   decided_at: string | null
   revoked_at: string | null
   completed_at: string | null
-  receipt: (WatchReceipt & { review?: CodingReview; sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
+  receipt: (WatchReceipt & { review?: CodingReview; verification_result?: VerificationResult; sandbox?: SandboxScope | null; cleanup?: "removed" | "unconfirmed" | "not_attempted" | null }) | null
   sandbox: SandboxScope | null
   claimed_at: string | null
   recover_after: string | null
@@ -203,6 +283,20 @@ export interface ProjectSummary {
   task_completed: number
 }
 
+export type PreferenceKey = 'export_format' | 'answer_length' | 'code_style' | 'language'
+export type PreferenceValue = 'csv' | 'xlsx' | 'json' | 'markdown' | 'concise' | 'balanced' | 'detailed' |
+  'readable' | 'minimal' | 'english' | 'bengali' | 'hindi'
+
+export interface ProjectPreference {
+  key: PreferenceKey
+  value: PreferenceValue | null
+  revision: number
+  status: 'active' | 'expired' | 'forgotten'
+  source: 'manual_owner_selection'
+  updated_at: string
+  expires_at: string | null
+}
+
 export class ControlPlaneClient {
   private readonly baseUrl: string
   private readonly token: string
@@ -256,6 +350,28 @@ export class ControlPlaneClient {
     })
   }
 
+  private preferencePath(project: string, key?: PreferenceKey): string {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(project) || (!desktop &&
+      (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)))) {
+      throw new Error('Private registered local project required.')
+    }
+    return '/memory/projects/' + project + (key ? '/' + key : '')
+  }
+
+  listPreferences(project: string): Promise<ProjectPreference[]> {
+    return this.request(this.preferencePath(project))
+  }
+
+  savePreference(project: string, key: PreferenceKey, value: PreferenceValue, expectedRevision: number, days: number | null): Promise<ProjectPreference> {
+    return this.request(this.preferencePath(project, key), {
+      method: 'PUT', body: JSON.stringify({ value, expected_revision: expectedRevision, expires_in_days: days }),
+    })
+  }
+
+  forgetPreference(project: string, key: PreferenceKey, expectedRevision: number): Promise<ProjectPreference> {
+    return this.request(this.preferencePath(project, key) + '?expected_revision=' + expectedRevision, { method: 'DELETE' })
+  }
+
   listWatchSchedules(): Promise<WatchSchedule[]> {
     return this.request('/repo-watch/schedules')
   }
@@ -307,7 +423,11 @@ export class ControlPlaneClient {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`)
   }
 
-  createInboxTask(sessionId: string, id: string, action: InboxAction, options?: CodingOptions): Promise<InboxTask> {
+  listInboxEvents(sessionId: string): Promise<InboxEventPage> {
+    return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/events`)
+  }
+
+  createInboxTask(sessionId: string, id: string, action: InboxAction, options?: CodingOptions | VerificationOptions): Promise<InboxTask> {
     return this.request(`/inbox/sessions/${encodeURIComponent(sessionId)}/tasks`, { method: 'POST', body: JSON.stringify({ id, action, ...options }) })
   }
 
@@ -370,7 +490,8 @@ export class ControlPlaneClient {
       : path.endsWith('/preflight')
         ? 40000
         : path.endsWith('/run')
-            || path.includes('/local-model')
+          ? 200000
+          : path.includes('/local-model')
             || (isPost && (path.endsWith('/tasks') || path.endsWith('/check') || path === '/runtime/runs/start'))
           ? 125000
           : 15000

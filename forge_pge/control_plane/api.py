@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 from forge_pge.forge_runtime.auth import load_or_create_control_token
 
 from .database import SessionLocal, create_schema
-from .inbox import local_key
+from .inbox import local_key, maintain_private_candidates
 from .inbox import router as inbox_router
 from .models import ApprovalRecord, RunEventRecord, RunRecord
 from .repo_watch_local import LocalRequest, LocalResult, inspect_local
@@ -74,6 +75,7 @@ from .workers import execute_external_action, run_browser_worker_once
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     create_schema()
+    maintain_private_candidates()
     # Resolve this once per process so every protected route uses the same
     # installation credential, including when no environment override exists.
     load_or_create_control_token()
@@ -94,6 +96,11 @@ async def repo_watch_worker() -> None:
             await asyncio.to_thread(run_due_once)
         except Exception:
             # Database outages do not terminate schedule polling.
+            pass
+        try:
+            await asyncio.to_thread(maintain_private_candidates)
+        except Exception:
+            # Expired payloads are inaccessible even if cleanup is delayed.
             pass
         await asyncio.sleep(15)
 
@@ -461,11 +468,19 @@ def browser_actions_execute(session_id: str, db: Session = Depends(get_db)) -> d
         raise translate_errors(error) from error
 
 
-from forge_pge.forge_a2a.server import router as a2a_router
-
 from .providers_api import router as providers_router
 
 app.include_router(providers_router)
-app.include_router(a2a_router)
+# The desktop allowlist excludes A2A. Importing its bridge nevertheless
+# bootstraps the legacy graph-engine database (including PostgreSQL-only
+# indexes). Do not touch that schema from the isolated SQLite sidecar.
+if os.environ.get("FORGE_CONTROL_DESKTOP_ONLY") != "1":
+    from forge_pge.forge_a2a.server import router as a2a_router
+
+    app.include_router(a2a_router)
 
 app.include_router(inbox_router, dependencies=[Depends(require_control_token)])
+
+from .personal_memory import router as memory_router
+
+app.include_router(memory_router, dependencies=[Depends(require_control_token)])
