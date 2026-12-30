@@ -40,6 +40,7 @@ from . import review_artifact as review
 from . import strata_batch as batch
 from . import strata_review as strata
 from .database import Base, SessionLocal
+from .memory_contract import MemorySelection
 from .pinned_sandbox import (
     TEST_ACTION,
     ScopeUnavailable,
@@ -288,6 +289,7 @@ class TaskInput(Input):
     endpoint: str | None = Field(default=None, min_length=1, max_length=64)
     reasoning: Literal["low", "medium", "high", "xhigh"] | None = None
     source_review_id: UUID | None = None
+    memory: MemorySelection | None = None
 
 
 class ScopeInput(Input):
@@ -560,10 +562,20 @@ def events(session_id: UUID, before: int | None = Query(default=None, ge=1),
 
 
 @router.post("/sessions/{session_id}/tasks", status_code=201, response_model=TaskOut, response_model_exclude_unset=True)
-def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_session)) -> dict:
+def create_task(session_id: UUID, body: TaskInput, request: Request, db: Session = Depends(db_session)) -> dict:
     session = require_session(db, session_id)
     key = str(body.id)
     targets = None
+    if body.memory is not None:
+        from . import personal_memory as memory
+        memory.require_local(request)
+        if body.action != batch.ACTION or body.memory.project_id != session.project_id:
+            raise HTTPException(422, "Memory selection requires this project's Strata batch review")
+        try:
+            body.memory.references()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        memory.resolve_selected(db, session.project_id, body.memory.preferences)
     if (body.action == VERIFY_ACTION) != (body.source_review_id is not None):
         raise HTTPException(422, "Verification requires one retained source review ID")
     if body.action in CODING_ACTIONS:
@@ -602,7 +614,7 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
             if body.action in CODING_ACTIONS:
                 options = dict(goal_id=sid, run_id=key, goal=title, model=body.model, expires_at=expires)
                 if body.action == batch.ACTION:
-                    scope = batch.prepare(checkout, endpoint_url=address, targets=targets, **options)
+                    scope = batch.prepare(checkout, endpoint_url=address, targets=targets, memory=body.memory, **options)
                 elif body.action == strata.ACTION:
                     scope = strata.prepare(checkout, endpoint_url=address, target=body.target, **options)
                 else:
@@ -643,6 +655,11 @@ def create_task(session_id: UUID, body: TaskInput, db: Session = Depends(db_sess
         raise HTTPException(409, "Task request ID already used with different source review")
     if body.action in CODING_ACTIONS:
         options = existing.sandbox_job.scope["coding"]
+        stored_memory = batch.memory_selection(options)
+        if ((stored_memory is None) != (body.memory is None) or
+                (stored_memory is not None and (stored_memory.project_id != body.memory.project_id
+                 or stored_memory.references() != body.memory.references()))):
+            raise HTTPException(409, "Task request ID already used with different memory selection")
         if (options["model"] != body.model
                 or (options.get("targets") != targets if body.action == batch.ACTION
                     else options.get("target") != body.target)
@@ -704,10 +721,14 @@ def check_scope(row: InboxTask, digest: str) -> None:
 
 
 @router.post("/sessions/{session_id}/tasks/{task_id}/decision", response_model=TaskOut, response_model_exclude_unset=True)
-def decide(session_id: UUID, task_id: UUID, body: DecisionInput,
+def decide(session_id: UUID, task_id: UUID, body: DecisionInput, request: Request,
            db: Session = Depends(db_session)) -> dict:
     row = require_task(db, session_id, task_id)
     check_scope(row, body.digest)
+    if body.approved and row.action == batch.ACTION and batch.memory_selection(row.sandbox_job.scope["coding"]):
+        from . import personal_memory as memory
+        memory.require_local(request)
+        _resolve_batch_memory(row.project_id, row.sandbox_job.scope)
     target = "approved" if body.approved else "denied"
     stamp = now()
     # Compare-and-set, not a stale read followed by an unconditional write.
@@ -803,6 +824,28 @@ def _check_preflight_deadline(prepared):
         raise _preflight_http_error(exc) from None
 
 
+def _resolve_batch_memory(project, scope):
+    from . import personal_memory as memory
+    try:
+        selection = batch.memory_selection(scope["coding"])
+    except (ValueError, TypeError, AttributeError, KeyError):
+        raise HTTPException(409, "Invalid selected memory scope") from None
+    if selection is None:
+        return None
+    if project != selection.project_id:
+        raise HTTPException(409, "Memory selection belongs to another project")
+    # New snapshot for every check, never reuse a read transaction across I/O.
+    with SessionLocal() as reader:
+        return memory.resolve_selected(reader, project, selection.preferences)
+
+
+def _recall(project, scope):
+    try:
+        return _resolve_batch_memory(project, scope)
+    except HTTPException:
+        raise coding.PreflightError(409, "Selected project memory changed or expired; approve a fresh scope.") from None
+
+
 def _check_coding_approval(db, row, session_id):
     if row.state in {"pending", "approved"} and row.expires_at <= now():
         raise HTTPException(409, "Approval expired. Review and approve a new scope.")
@@ -815,16 +858,20 @@ def _check_coding_approval(db, row, session_id):
         raise HTTPException(409, "Approved goal or project changed.")
     if checkout_for(row.project_id) != row.checkout:
         raise HTTPException(409, "Registered checkout changed. Review and approve a new scope.")
+    if row.action == batch.ACTION:
+        _resolve_batch_memory(row.project_id, row.sandbox_job.scope)
 
 
 def _prepare_coding(db, row, session_id, task_id, digest, key):
     _check_coding_approval(db, row, session_id)
-    checkout, scope = row.checkout, dict(row.sandbox_job.scope)
+    checkout, scope, project = row.checkout, dict(row.sandbox_job.scope), row.project_id
     check = batch.preflight if row.action == batch.ACTION else (strata.preflight if row.action == strata.ACTION else coding.preflight)
     # Release the read transaction before contacting Docker and the model.
     # A revoke, expiry or competing claim can win while that I/O is in flight.
     db.rollback()
     try:
+        if check is batch.preflight and batch.memory_selection(scope["coding"]):
+            return check(checkout, scope, key, recall=lambda: _recall(project, scope))
         return check(checkout, scope, key)
     except coding.PreflightError as exc:
         current = require_task(db, session_id, task_id)
@@ -955,7 +1002,11 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
             if prepared is None:
                 raise RuntimeError("Coding claim is missing fresh readiness evidence")
             if batch_review:
-                result, artifact = batch.execute(scope, digest, key, checkpoint, prepared)
+                if batch.memory_selection(scope["coding"]):
+                    result, artifact = batch.execute(scope, digest, key, checkpoint, prepared,
+                                                     recall=lambda: _recall(project, scope))
+                else:
+                    result, artifact = batch.execute(scope, digest, key, checkpoint, prepared)
             else:
                 execute = strata.execute if review_only else coding.execute
                 result = execute(scope, digest, key, checkpoint, prepared)

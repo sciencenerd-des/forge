@@ -734,6 +734,31 @@
         "title": "LocalResult",
         "type": "object"
       },
+      "MemorySelection": {
+        "additionalProperties": false,
+        "properties": {
+          "preferences": {
+            "items": {
+              "$ref": "#/components/schemas/RecallReference"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Preferences",
+            "type": "array"
+          },
+          "project_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "preferences"
+        ],
+        "title": "MemorySelection",
+        "type": "object"
+      },
       "PreferenceOut": {
         "properties": {
           "expires_at": {
@@ -1021,6 +1046,33 @@
           }
         },
         "title": "ProviderUpdate",
+        "type": "object"
+      },
+      "RecallReference": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "export_format",
+              "answer_length",
+              "code_style",
+              "language"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "revision"
+        ],
+        "title": "RecallReference",
         "type": "object"
       },
       "ReceiptOut": {
@@ -1826,6 +1878,16 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemorySelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "model": {
             "anyOf": [

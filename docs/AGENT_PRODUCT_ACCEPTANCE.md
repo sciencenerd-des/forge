@@ -318,3 +318,26 @@ against the real private SQLite backend at a 390px viewport. Neither the
 editor nor the bridge enables model recall; that needs an explicitly selected
 revision set bound to approval, exact counted prompt projection, and recheck
 before dispatch, including captured prompt deletion-through-restart tests.
+
+### Explicit revision-bound recall (backend contract)
+
+The Strata two/three-file static-review task may now include
+`memory: {project_id, preferences: [{key, revision}]}`. It is optional,
+nonempty when present, typed, local-console-only and confined to the same
+registered project and private SQLite profile. The approval scope contains
+sorted references, a project ID, memory policy and prompt hash; the existing
+scope digest binds those fields. Actual values are resolved from current
+active rows, never accepted from a task caller. No selection preserves the
+old prompt and scope exactly.
+
+Values appear only as advisory JSON in the request-local user message; the
+model still cannot invoke tools or change targets, permissions or test scope.
+The exact projected request is counted and the same bytes are generated.
+Creation, approval, readiness and launch reject stale references; a fresh
+lookup at provider request checkpoints blocks changes after counting or
+claiming. No transaction is held during inference. Deletion cannot retract
+a request already sent to the local model, nor erase old patches or receipts
+that happen to include an inferred preference. Task scopes and receipts
+store references rather than preference values; there is no automatic recall
+or inference fallback. The next desktop slice must expose explicit selection
+and review the exact values/revisions before approval.

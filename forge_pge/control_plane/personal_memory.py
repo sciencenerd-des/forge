@@ -17,8 +17,9 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import inbox
 from .database import Base
+from .memory_contract import Key
+from .memory_contract import RecallReference as RecallReference
 
-Key = Literal["export_format", "answer_length", "code_style", "language"]
 Value = Literal["csv", "xlsx", "json", "markdown", "concise", "balanced", "detailed",
                 "readable", "minimal", "english", "bengali", "hindi"]
 VALUES: dict[str, set[str]] = {
@@ -59,12 +60,6 @@ class PreferenceOut(BaseModel):
     source: Literal["manual_owner_selection"] = "manual_owner_selection"
     updated_at: str
     expires_at: str | None
-
-
-class RecallReference(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    key: Key
-    revision: int = Field(ge=1, le=2_147_483_647, strict=True)
 
 
 def require_local(request: Request) -> None:
@@ -144,7 +139,7 @@ def forget(db: Session, project_id: str, key: Key, expected_revision: int) -> di
 def resolve_selected(db: Session, project_id: str, refs: list[RecallReference]) -> dict[str, str]:
     """Resolve only explicit, fresh selections; never fall back to other memory.
 
-    Internal prerequisite for a future approval-bound prompt integration. Caller
+    Internal prerequisite for approval-bound prompt integration. Caller
     must re-resolve before dispatch; the returned data is not an approval.
     """
     require_project(db, project_id)

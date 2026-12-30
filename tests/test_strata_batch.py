@@ -520,3 +520,158 @@ def test_candidate_schema_added_to_preexisting_control_db(tmp_path, monkeypatch)
             assert not db.scalars(select(inbox.InboxCandidate)).all()
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def remembered(project, setup_inbox, monkeypatch):
+    from forge_pge.control_plane import personal_memory as memory
+    client, _ = project
+    _, engine, repo = setup_inbox
+    memory.ProjectPreference.__table__.create(engine)
+    monkeypatch.setattr(inbox, "project_checkout", lambda p: str(repo) if p in {"fixture", "other"} else None)
+    for p in ("fixture", "other"):
+        assert client.put(f"/memory/projects/{p}/export_format", headers=HEADERS, json={
+            "value": "xlsx" if p == "fixture" else "json", "expected_revision": 0}).is_success
+    assert client.put("/memory/projects/fixture/language", headers=HEADERS, json={
+        "value": "bengali", "expected_revision": 0}).is_success
+    return client, engine
+
+
+def memory_request(client, provider, *, selection=True, approve=True):
+    sid = str(uuid4())
+    assert client.post("/inbox/sessions", headers=HEADERS, json={
+        "id": sid, "project_id": "fixture", "title": "Coordinate two files"}).is_success
+    route = f"/inbox/sessions/{sid}/tasks"
+    payload = {"id": str(uuid4()), "action": batch.ACTION, "model": MODEL,
+               "targets": ["format.py", "calc.py"], "endpoint": provider["url"]}
+    if selection:
+        payload["memory"] = {"project_id": "fixture", "preferences": [{"key": "export_format", "revision": 1}]}
+    r = client.post(route, headers=HEADERS, json=payload)
+    assert r.status_code == 201, r.text
+    row = r.json()
+    endpoint = route + "/" + row["id"]
+    body = {"digest": row["digest"]}
+    if approve:
+        assert client.post(endpoint + "/decision", headers=HEADERS, json={**body, "approved": True}).is_success
+    return route, endpoint, body, row, payload
+
+
+def test_memory_is_explicit_project_bound_and_exact_counted(remembered, provider):
+    client, _ = remembered
+    route, endpoint, body, row, payload = memory_request(client, provider)
+    scope = row["sandbox"]["coding"]
+    assert scope["memory_refs"] == ["export_format:1"] and scope["memory_project"] == "fixture"
+    assert "xlsx" not in json.dumps(row) and "bengali" not in json.dumps(row)
+    assert not provider["requests"]
+    assert client.post(route, headers=HEADERS, json={**payload, "memory": None}).status_code == 409
+    for changed in (
+        {"project_id": "other", "preferences": payload["memory"]["preferences"]},
+        {"project_id": "fixture", "preferences": [{"key": "export_format", "revision": 2}]},
+        {"project_id": "fixture", "preferences": payload["memory"]["preferences"] * 2},
+    ):
+        assert client.post(route, headers=HEADERS, json={**payload, "id": str(uuid4()),
+            "memory": changed}).status_code in {409, 422}
+
+    assert client.post(route, headers={**HEADERS, "Origin": "https://external.invalid"},
+                       json={**payload, "id": str(uuid4())}).status_code == 403
+    headers = {**HEADERS, "X-Forge-Strata": KEY}
+    assert client.post(endpoint + "/preflight", headers=headers, json=body).is_success
+    assert not provider["generations"]
+    result = client.post(endpoint + "/code", headers=headers, json=body)
+    assert result.is_success and result.json()["receipt"]["status"] == "review_ready", result.text
+    model = provider["generations"][0]
+    assert model == provider["counts"][-1]
+    assert model["messages"][0]["content"] == batch.MEMORY_PROMPT
+    assert json.loads(model["messages"][1]["content"])["project_preferences"] == {"export_format": "xlsx"}
+    assert "bengali" not in json.dumps(model) and "xlsx" not in json.dumps(result.json())
+    # No selection, even while preferences exist, uses the exact original wire contract.
+    _, default_endpoint, default_body, default_row, _ = memory_request(client, provider, selection=False)
+    assert "memory_refs" not in default_row["sandbox"]["coding"]
+    assert client.post(default_endpoint + "/code", headers=headers, json=default_body).is_success
+    default = provider["generations"][-1]
+    assert default["messages"][0]["content"] == batch.PROMPT
+    assert set(json.loads(default["messages"][1]["content"])) == {"goal", "approved_files"}
+
+
+@pytest.mark.parametrize("change", ["correct", "forget", "expire"])
+def test_stale_memory_never_submits_prompt_after_restart(remembered, provider, monkeypatch, change):
+    from forge_pge.control_plane import personal_memory as memory
+    client, engine = remembered
+    _, endpoint, body, _, _ = memory_request(client, provider)
+    path = "/memory/projects/fixture/export_format"
+    if change == "correct":
+        assert client.put(path, headers=HEADERS, json={"value": "csv", "expected_revision": 1}).is_success
+    elif change == "forget":
+        assert client.delete(path, headers=HEADERS, params={"expected_revision": 1}).is_success
+    else:
+        with inbox.SessionLocal() as db:
+            db.execute(update(memory.ProjectPreference).where(memory.ProjectPreference.project_id == "fixture",
+                memory.ProjectPreference.key == "export_format").values(expires_at=inbox.now()))
+            db.commit()
+    engine.dispose()
+    reopened = create_engine(str(engine.url))
+    monkeypatch.setattr(inbox, "SessionLocal", sessionmaker(bind=reopened, expire_on_commit=False))
+    try:
+        headers = {**HEADERS, "X-Forge-Strata": KEY}
+        for suffix in ("/preflight", "/code"):
+            assert client.post(endpoint + suffix, headers=headers, json=body).status_code == 409
+        assert not provider["counts"] and not provider["generations"]
+        _, clean_endpoint, clean_body, _, _ = memory_request(client, provider, selection=False)
+        assert client.post(clean_endpoint + "/code", headers=headers, json=clean_body).is_success
+        assert "project_preferences" not in json.loads(provider["generations"][-1]["messages"][1]["content"])
+        assert "xlsx" not in json.dumps(provider["generations"])
+    finally:
+        reopened.dispose()
+
+
+def test_forget_after_claim_before_generation_blocks(remembered, provider, monkeypatch):
+    client, _ = remembered
+    _, endpoint, body, _, _ = memory_request(client, provider)
+    original = batch.execute
+
+    def forget_before_dispatch(*args, **kwargs):
+        response = client.delete("/memory/projects/fixture/export_format",
+                                 headers=HEADERS, params={"expected_revision": 1})
+        assert response.is_success
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(batch, "execute", forget_before_dispatch)
+    headers = {**HEADERS, "X-Forge-Strata": KEY}
+    response = client.post(endpoint + "/code", headers=headers, json=body)
+    assert response.is_success and response.json()["receipt"]["status"] == "blocked", response.text
+    assert "Selected project memory changed" in response.json()["receipt"]["reason"]
+    assert provider["counts"] and not provider["generations"]
+    assert client.post(endpoint + "/code", headers=headers, json=body).json() == response.json()
+
+
+def test_correction_during_count_invalidates_preflight(remembered, provider, monkeypatch):
+    from forge_pge.control_plane import strata_review
+    client, _ = remembered
+    _, endpoint, body, _, _ = memory_request(client, provider)
+    original = strata_review.StrataProvider.counted
+
+    def correct_after_count(self, *args, **kwargs):
+        counted = original(self, *args, **kwargs)
+        assert client.put("/memory/projects/fixture/export_format", headers=HEADERS,
+                          json={"value": "csv", "expected_revision": 1}).is_success
+        return counted
+
+    monkeypatch.setattr(strata_review.StrataProvider, "counted", correct_after_count)
+    response = client.post(endpoint + "/code", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert response.status_code == 409
+    assert len(provider["counts"]) == 1 and not provider["generations"]
+
+
+def test_stale_selection_cannot_be_approved_or_rebound(remembered, provider):
+    client, _ = remembered
+    route, endpoint, body, _, payload = memory_request(client, provider, approve=False)
+    assert client.put("/memory/projects/fixture/export_format", headers=HEADERS,
+                      json={"value": "csv", "expected_revision": 1}).is_success
+    assert client.post(endpoint + "/decision", headers=HEADERS,
+                       json={**body, "approved": True}).status_code == 409
+    corrected = {**payload, "memory": {"project_id": "fixture",
+                                      "preferences": [{"key": "export_format", "revision": 2}]}}
+    assert client.post(route, headers=HEADERS, json=corrected).status_code == 409
+    new = client.post(route, headers=HEADERS, json={**corrected, "id": str(uuid4())})
+    assert new.status_code == 201 and new.json()["digest"] != body["digest"]
+    assert not provider["requests"]
