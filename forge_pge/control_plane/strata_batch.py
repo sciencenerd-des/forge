@@ -168,11 +168,12 @@ def candidate_for(output, baseline_files, targets, key):
     return candidate, edited
 
 
-def _patch(baseline, candidate, scope, edited):
+def _patch(baseline, candidate, scope, edited, *, old_files=None, new_files=None):
     if (review._sha(baseline) != scope["archive_sha256"] or len(baseline) != scope["archive_bytes"]
             or scope["image_id"] is not None):
         raise review.ReviewBlocked("Baseline identity mismatch.")
-    old, new = review._files(baseline), review._files(candidate)
+    old = review._files(baseline) if old_files is None else old_files
+    new = review._files(candidate) if new_files is None else new_files
     targets = set(scope["coding"]["targets"])
     if set(old) != targets or set(new) != targets or any(old[p][1] != new[p][1] for p in targets):
         raise review.ReviewBlocked("Batch file or mode scope changed.")

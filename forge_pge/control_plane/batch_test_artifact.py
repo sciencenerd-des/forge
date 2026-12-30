@@ -55,7 +55,8 @@ def prepare(*, approval, receipt, artifact):
         approval_digest = review.digest(approval)
         result = receipt["review"]
         _require(receipt["id"] == task_id and receipt["project_id"] == approval["project_id"]
-                 and receipt["status"] == "review_ready" and receipt["sandbox"] == scope
+                 and receipt["status"] == "review_ready" and receipt.get("reason") is None
+                 and receipt["sandbox"] == scope
                  and receipt["commit"] == scope["commit"] and receipt["checks"] == []
                  and _matches(result["approval_digest"], approval_digest)
                  and result["syntax"] == "compiled")
@@ -82,7 +83,7 @@ def prepare(*, approval, receipt, artifact):
             _require(0 < len(content) <= LIMITS["file_bytes"] and mode == old[p][1])
             compile(content.decode("utf-8"), p, "exec", dont_inherit=True)
         edited = {p for p in targets if old[p] != new[p]}
-        comparison = batch._patch(baseline, artifact, scope, edited)
+        comparison = batch._patch(baseline, artifact, scope, edited, old_files=old, new_files=new)
         _require(all(result.get(k) == v for k, v in comparison.items()))
         candidate = coding._tar({**all_files, **new})
         # Verify candidate reconstruction leaves the tests and every other
