@@ -85,12 +85,12 @@ def _classify(code, output):
     return "test_error", "Pytest did not complete normally"
 
 
-def _stage(scope, phase, payload, checkpoint, *, expected_sha=None):
+def _stage(scope, phase, payload, checkpoint):
     base = sandbox.docker_base()
     if not base:
         return _blocked("Local Docker unavailable")
     name = "forge-batch-test-" + UUID(scope["run_id"]).hex + "-" + phase
-    sha = review._sha(payload) if expected_sha is None else expected_sha
+    sha = review._sha(payload)
     # Bind each fresh container to one phase and exact bytes, not an arbitrary
     # name or another container with the same review task ID.
     fingerprint = review.digest({"verification": scope, "phase": phase, "archive_sha256": sha})
@@ -174,7 +174,7 @@ def run(scope, approved_digest, evidence, *, claim_deadline, checkpoint):
                     return result("blocked", "Approved local image changed")
             expected_sha = scope["manifest"][phase + "_sha256"]
             _require(review._sha(payload) == expected_sha)
-            observed = _stage(scope, phase, payload, check, expected_sha=expected_sha)
+            observed = _stage(scope, phase, payload, check)
             reports.append({"phase": phase, **observed})
             check()
             if observed["status"] not in {"passed", "failed"}:
