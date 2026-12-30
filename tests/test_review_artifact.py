@@ -223,3 +223,25 @@ def test_inspection_rejects_unisolated_daemon_configuration(monkeypatch, mutatio
     monkeypatch.setattr(review.subprocess, "run",
         lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=json.dumps([record])))
     assert review._isolation_verified(["docker"], CONTAINER) is (mutation is None)
+
+
+@pytest.mark.parametrize("sample", [
+    b"def f():\n\treturn 1\n",
+    "print('café → ok')\n".encode("utf-8"),
+])
+def test_text_accepts_printable_ascii_and_unicode(sample):
+    assert review._text(sample)
+
+
+@pytest.mark.parametrize("sample", [
+    b"a\x00b",
+    b"a\x07b",
+    b"a\x0cb",
+    b"a\rb",
+    b"a\x7fb",
+    "a\x85b".encode("utf-8"),
+    "a\u200bb".encode("utf-8"),
+])
+def test_text_rejects_ascii_and_unicode_control_characters(sample):
+    with pytest.raises(review.ReviewBlocked, match="control characters"):
+        review._text(sample)

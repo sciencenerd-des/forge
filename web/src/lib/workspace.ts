@@ -76,7 +76,7 @@ export interface Feed<T> {
 }
 
 // Superseded polls must never put an old approval or receipt back on screen.
-export function useFeed<T>(read: () => Promise<T>, interval = 0): Feed<T> {
+export function useFeed<T>(read: () => Promise<T>, interval = 0, enabled = true): Feed<T> {
   const [state, setState] = useState<{ data?: T; error?: string }>({})
   const sequence = useRef(0)
   const intervalRef = useRef(interval)
@@ -93,6 +93,7 @@ export function useFeed<T>(read: () => Promise<T>, interval = 0): Feed<T> {
     }
   }, [read])
   useEffect(() => {
+    if (!enabled) return
     const invalidate = () => {
       sequence.current += 1
     }
@@ -127,11 +128,11 @@ export function useFeed<T>(read: () => Promise<T>, interval = 0): Feed<T> {
       document.removeEventListener('visibilitychange', onVisibility)
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [refresh])
+  }, [refresh, enabled])
   useEffect(() => {
-    if (!hasLoaded.current || document.hidden || !rescheduleRef.current) return
+    if (!enabled || !hasLoaded.current || document.hidden || !rescheduleRef.current) return
     if (interval) rescheduleRef.current(interval)
-  }, [interval])
+  }, [interval, enabled])
   return { ...state, refresh }
 }
 

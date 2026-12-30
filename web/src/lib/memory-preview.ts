@@ -19,7 +19,7 @@ export function useMemoryPreview(project: string, refs: string[] | undefined, po
   const read = useCallback(async () => ({
     project, rows: active && valid ? await api.listPreferences(project) : [],
   }), [active, valid, project])
-  const feed = useFeed(read, active && valid ? 3000 : 0)
+  const feed = useFeed(read, active && valid ? 3000 : 0, active && valid)
   const rows = feed.data?.project === project && !feed.error ? feed.data.rows.filter(isActive) : []
   const selected = (refs ?? []).map(ref => rows.find(row => reference(row) === ref))
   const ready = !!(valid && selected.length && selected.every(Boolean))
