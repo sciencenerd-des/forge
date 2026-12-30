@@ -122,6 +122,13 @@ def preflight(checkout, scope, key):
         body = _body(options, files)
         try:
             provider.require_auth()
+        except local.LocalProviderHTTPError as exc:
+            raise coding.PreflightError(424, f"Strata authentication probe returned HTTP {exc.status}.") from None
+        except local.LocalProviderTimeout:
+            raise coding.PreflightError(504, "Strata readiness request timed out.") from None
+        except local.LocalProviderError as exc:
+            raise coding.PreflightError(424, str(exc)) from None
+        try:
             count, identity = provider.counted(body)
         except local.LocalProviderHTTPError as exc:
             if exc.status in (401, 403):
@@ -167,15 +174,19 @@ def candidate_for(output, baseline_files, targets, key):
     return candidate, edited
 
 
-def _patch(baseline, candidate, scope, edited):
+def _patch(baseline, candidate, scope, edited, *, old_files=None, new_files=None):
     if (review._sha(baseline) != scope["archive_sha256"] or len(baseline) != scope["archive_bytes"]
             or scope["image_id"] is not None):
         raise review.ReviewBlocked("Baseline identity mismatch.")
-    old, new = review._files(baseline), review._files(candidate)
+    old = review._files(baseline) if old_files is None else old_files
+    new = review._files(candidate) if new_files is None else new_files
     targets = set(scope["coding"]["targets"])
     if set(old) != targets or set(new) != targets or any(old[p][1] != new[p][1] for p in targets):
         raise review.ReviewBlocked("Batch file or mode scope changed.")
-    result = review._compare_text(baseline, candidate, scope)
+    result = review._compare_text(
+        baseline, candidate, scope,
+        baseline_sha=scope["archive_sha256"], old_files=old, new_files=new,
+    )
     if ({change["path"] for change in result["changes"]} != edited or not edited
             or not edited <= targets or result["patch_bytes"] > LIMITS["patch_bytes"]):
         raise review.ReviewBlocked("Batch patch exceeds approved scope.")

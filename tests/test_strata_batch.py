@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -310,7 +311,7 @@ def test_batch_actual_installed_sidecar(project, provider):
     assert len(provider["generations"]) == 1
     # Real lean runtime persisted the candidate atomically in its private DB;
     # API above returned only the review patch. Inspect offline after shutdown.
-    with sqlite3.connect(state / "control.db") as db:
+    with closing(sqlite3.connect(state / "control.db")) as db:
         rows = db.execute("SELECT candidate_sha256, artifact FROM inbox_private_candidates").fetchall()
     assert len(rows) == 1
     assert hashlib.sha256(rows[0][1]).hexdigest() == rows[0][0] == saved["receipt"]["review"]["candidate_sha256"]
@@ -520,3 +521,17 @@ def test_candidate_schema_added_to_preexisting_control_db(tmp_path, monkeypatch)
             assert not db.scalars(select(inbox.InboxCandidate)).all()
     finally:
         engine.dispose()
+
+
+def test_batch_preflight_reports_auth_probe_http_403_accurately(project, provider, monkeypatch):
+    client, _ = project
+    _, endpoint, body, _ = create(client, provider)
+
+    def forbidden(self):
+        raise inbox.strata.local.LocalProviderHTTPError(403)
+
+    monkeypatch.setattr(inbox.strata.StrataProvider, "require_auth", forbidden)
+    resp = client.post(endpoint + "/preflight", headers={**HEADERS, "X-Forge-Strata": KEY}, json=body)
+    assert resp.status_code == 424
+    assert "authentication probe returned HTTP 403" in resp.json()["detail"]
+    assert "rejected the local key" not in resp.json()["detail"]
