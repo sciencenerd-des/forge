@@ -602,7 +602,7 @@ PREVIOUS_REVISION = "635843dd9b5a4515718f1644765dd55109773241"
 @pytest.mark.skipif(not os.getenv("FORGE_UPGRADE_PREVIOUS_PYTHON"),
                     reason="requires a separately installed pinned previous desktop wheel")
 def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wire):
-    """Characterize compatible SQLite layouts; not a DDL migration test."""
+    """Rehearse additive schema upgrade and rollback with the previous wheel."""
     state, _, repo = restart_workspace
     previous = os.environ["FORGE_UPGRADE_PREVIOUS_PYTHON"]
     candidate = os.environ["FORGE_DESKTOP_BUILD_REVISION"]
@@ -701,7 +701,25 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == original
     with closing(sqlite3.connect(copied / "control.db")) as check:
         assert check.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert check.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall() == old_schema
+        new_schema = set(check.execute("SELECT type,name,sql FROM sqlite_master").fetchall())
+        old_entries = set(old_schema)
+        # The integrated journal, candidate retention and preferences are
+        # intentionally additive. Existing SQL definitions and rows must
+        # remain intact; no historical events/preferences are fabricated.
+        assert old_entries <= new_schema
+        assert {(kind, name) for kind, name, _ in new_schema - old_entries} == {
+            ("table", "desktop_project_preferences"),
+            ("table", "inbox_events"),
+            ("table", "inbox_private_candidates"),
+            ("index", "ix_inbox_private_candidates_expires_at"),
+            ("index", "sqlite_autoindex_desktop_project_preferences_1"),
+            ("index", "sqlite_autoindex_inbox_events_1"),
+            ("index", "sqlite_autoindex_inbox_events_2"),
+            ("index", "sqlite_autoindex_inbox_private_candidates_1"),
+        }
+        assert check.execute("SELECT count(*) FROM inbox_events").fetchone() == (0,)
+        assert check.execute("SELECT count(*) FROM inbox_private_candidates").fetchone() == (0,)
+        assert check.execute("SELECT count(*) FROM desktop_project_preferences").fetchone() == (0,)
 
     # Rollback opens the untouched original with the previous wheel, not
     # the candidate's copy. At the original clock no extra slot is due.
