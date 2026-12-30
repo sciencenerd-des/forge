@@ -47,7 +47,8 @@ function operation(path: string, init: RequestInit, provider?: Provider): Bridge
     const [, project, key, revision] = memory
     if (!key && method === 'GET') return { op: 'preferences', project }
     if (key && !revision && method === 'PUT') return { op: 'save_preference', project, key, body }
-    if (key && revision && method === 'DELETE') return { op: 'forget_preference', project, key, expected_revision: Number(revision) }
+    if (key && revision && method === 'DELETE' && Number(revision) <= 2147483646)
+      return { op: 'forget_preference', project, key, expected_revision: Number(revision) }
   }
   const repo = /^\/repo-watch\/projects\/([a-zA-Z0-9_-]+)\/(schedule|check)$/.exec(path)
   if (repo) {

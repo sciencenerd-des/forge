@@ -15,7 +15,7 @@ export function useMemoryPreview(project: string, refs: string[] | undefined, po
   const valid = linked && project === expectedProject && !!project && policy === 'explicit_revision_projection_v1' &&
     Array.isArray(refs) && refs.length >= 1 && refs.length <= 4 &&
     new Set(refs.map(ref => ref.split(':')[0])).size === refs.length &&
-    refs.every(ref => /^(export_format|answer_length|code_style|language):[1-9][0-9]{0,9}$/.test(ref))
+    refs.every(ref => /^(export_format|answer_length|code_style|language):[1-9][0-9]{0,9}$/.test(ref) && Number(ref.split(':')[1]) <= 2147483647)
   const read = useCallback(async () => ({
     project, rows: active && valid ? await api.listPreferences(project) : [],
   }), [active, valid, project])

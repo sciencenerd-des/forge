@@ -1,5 +1,5 @@
 import { desktop } from '../lib/desktop'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   ChevronRight,
@@ -73,10 +73,6 @@ export default function Goals({
   const [model, setModel] = useState('')
   const [sourceReview, setSourceReview] = useState('')
   const [clock, setClock] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now()), 30000)
-    return () => window.clearInterval(timer)
-  }, [])
   const [modulePath, setModulePath] = useState('')
   const [effort, setEffort] = useState('low')
   const [useMemory, setUseMemory] = useState(false)
@@ -85,6 +81,11 @@ export default function Goals({
   const batchReview = action === strataBatchAction
   const staticReview = action === strataAction || batchReview
   const verification = action === verificationAction
+  useEffect(() => {
+    if (!verification || !goal) return
+    const timer = window.setInterval(() => setClock(Date.now()), 30000)
+    return () => window.clearInterval(timer)
+  }, [verification, goal])
   const paths = modulePath.split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
   const validPaths = paths.length >= 2 && paths.length <= 3 && paths.every((path) => path.length <= 150 && path.endsWith(".py")) && new Set(paths.map((path) => path.toLowerCase())).size === paths.length
   const muse = /^unsloth\/Muse-Glimmer-1\.5-30B-GGUF(:|$)/.test(model.trim())
@@ -112,16 +113,20 @@ export default function Goals({
   }
   // Retention is not guaranteed merely by the review receipt. Only present
   // plausible scoped reviews; the backend rechecks actual payload and expiry.
-  const sources = (goal?.tasks ?? []).filter(task =>
-    task.action === strataBatchAction && task.session_id === goal?.id &&
-    task.project_id === goal?.project_id && task.state === 'complete' &&
-    task.receipt?.status === 'review_ready' &&
-    task.sandbox?.coding?.candidate_retention === 'private_sqlite_candidate_24h_v1' &&
-    !!task.sandbox.coding.targets?.every(p =>
-      /^[a-z][a-z0-9_]{0,39}\.py$/.test(p) &&
-      !['conftest.py', 'pytest.py', 'sitecustomize.py', 'usercustomize.py'].includes(p)) &&
-    clock < Date.parse(task.completed_at ?? '') + 24 * 60 * 60 * 1000
-  )
+  const sources = useMemo(() => (goal?.tasks ?? []).filter(task => {
+    const targets = task.sandbox?.coding?.targets
+    return (
+      task.action === strataBatchAction && task.session_id === goal?.id &&
+      task.project_id === goal?.project_id && task.state === 'complete' &&
+      task.receipt?.status === 'review_ready' &&
+      task.sandbox?.coding?.candidate_retention === 'private_sqlite_candidate_24h_v1' &&
+      Array.isArray(targets) && targets.length >= 2 && targets.length <= 3 &&
+      targets.every(p =>
+        /^[a-z][a-z0-9_]{0,39}\.py$/.test(p) &&
+        !['conftest.py', 'pytest.py', 'sitecustomize.py', 'usercustomize.py'].includes(p)) &&
+      clock + 180_000 < Date.parse(task.completed_at ?? '') + 24 * 60 * 60 * 1000
+    )
+  }), [goal, clock])
   const sourceSelected = sources.some(task => task.id === sourceReview)
   const name = (id: string) => projects.find((p) => p.id === id)?.name ?? id
   const filtered = goals.data?.filter((g) =>

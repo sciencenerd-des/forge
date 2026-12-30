@@ -137,8 +137,9 @@ def preflight(checkout, scope, key, recall=None):
 
         options = scope["coding"]
         try:
+            selection = memory_selection(options)
             expected = _options(**{n: options[n] for n in ("goal_id", "run_id", "goal", "model", "targets", "expires_at")},
-                                endpoint_url=options["endpoint"], memory=memory_selection(options))
+                                endpoint_url=options["endpoint"], memory=selection)
             # Legacy approved reviews remain static-only. Never silently
             # expand their consent to include private source retention.
             if "candidate_retention" not in options:
@@ -146,7 +147,7 @@ def preflight(checkout, scope, key, recall=None):
             if (options != expected or scope["image_id"] is not None or scope["command"] != COMMAND
                     or scope["runner_sha256"] != CONTRACT_SHA or scope["limits"] != LIMITS):
                 raise sandbox.ScopeUnavailable("The review scope changed.")
-            if (recall is None) != (memory_selection(options) is None):
+            if (recall is None) != (selection is None):
                 raise sandbox.ScopeUnavailable("Memory scope is missing its resolver.")
             baseline, files = _read(checkout, scope["commit"], options["targets"])
             if (len(baseline) != scope["archive_bytes"] or review._sha(baseline) != scope["archive_sha256"]
@@ -163,6 +164,13 @@ def preflight(checkout, scope, key, recall=None):
             raise coding.PreflightError(409, "Selected memory conflicts with local credential.")
         try:
             provider.require_auth()
+        except local.LocalProviderHTTPError as exc:
+            raise coding.PreflightError(424, f"Strata authentication probe returned HTTP {exc.status}.") from None
+        except local.LocalProviderTimeout:
+            raise coding.PreflightError(504, "Strata readiness request timed out.") from None
+        except local.LocalProviderError as exc:
+            raise coding.PreflightError(424, str(exc)) from None
+        try:
             count, identity = provider.counted(body)
         except local.LocalProviderHTTPError as exc:
             if exc.status in (401, 403):
@@ -208,15 +216,19 @@ def candidate_for(output, baseline_files, targets, key):
     return candidate, edited
 
 
-def _patch(baseline, candidate, scope, edited):
+def _patch(baseline, candidate, scope, edited, *, old_files=None, new_files=None):
     if (review._sha(baseline) != scope["archive_sha256"] or len(baseline) != scope["archive_bytes"]
             or scope["image_id"] is not None):
         raise review.ReviewBlocked("Baseline identity mismatch.")
-    old, new = review._files(baseline), review._files(candidate)
+    old = review._files(baseline) if old_files is None else old_files
+    new = review._files(candidate) if new_files is None else new_files
     targets = set(scope["coding"]["targets"])
     if set(old) != targets or set(new) != targets or any(old[p][1] != new[p][1] for p in targets):
         raise review.ReviewBlocked("Batch file or mode scope changed.")
-    result = review._compare_text(baseline, candidate, scope)
+    result = review._compare_text(
+        baseline, candidate, scope,
+        baseline_sha=scope["archive_sha256"], old_files=old, new_files=new,
+    )
     if ({change["path"] for change in result["changes"]} != edited or not edited
             or not edited <= targets or result["patch_bytes"] > LIMITS["patch_bytes"]):
         raise review.ReviewBlocked("Batch patch exceeds approved scope.")
@@ -228,19 +240,23 @@ def execute(scope, digest, key, checkpoint, prepared, recall=None):
         options = scope["coding"]
         if (recall is None) != (memory_selection(options) is None):
             raise coding.Rejected("Memory scope is missing its resolver.")
+        expected_prefs = (
+            json.loads(prepared.first_body["messages"][1]["content"]).get("project_preferences")
+            if recall is not None else None
+        )
 
         def guard():
             checkpoint()
-            if recall is not None and _body(options, prepared.files, recall()) != prepared.first_body:
+            if recall is not None and recall() != expected_prefs:
                 raise coding.PreflightError(409, "Selected project memory changed; approve a fresh scope.")
 
         provider = strata._provider(options, key, guard, LIMITS["http_seconds"])
-        checkpoint()
         guard()
         output, usage = provider.complete_checked(prepared.first_body, prepared.input_tokens, prepared.identity)
         files, edited = candidate_for(output, prepared.files, options["targets"], key)
         artifact = coding._tar(files)
-        patch = _patch(prepared.baseline, artifact, scope, edited)
+        patch = _patch(prepared.baseline, artifact, scope, edited,
+                       old_files=prepared.files, new_files=files)
         if key in patch["patch"]:
             raise coding.Rejected("Authentication material in candidate.")
         checkpoint()

@@ -14,7 +14,7 @@ export function MemoryPicker({ project, disabled, selected, onSelect }: {
   const read = useCallback(() => api.listPreferences(project), [project])
   const feed = useFeed(read)
   const rows = feed.error ? [] : (feed.data ?? []).filter(isActive)
-  const stale = selected.some(ref => !rows.some(row => row.key === ref.key && row.revision === ref.revision))
+  const stale = !!feed.data && !feed.error && selected.some(ref => !rows.some(row => row.key === ref.key && row.revision === ref.revision))
   return <section className="stack" aria-label="Select project preferences">
     <p>Choose only preferences useful for this review. Nothing is selected automatically. Project: <strong>{project}</strong>.</p>
     <button type="button" disabled={disabled} onClick={() => void feed.refresh()}>Refresh available preferences</button>

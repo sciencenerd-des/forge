@@ -163,10 +163,15 @@ def run(scope, approved_digest, evidence, *, claim_deadline, checkpoint):
         # Each stage gets its exact archive; reject if image/budget changes.
         for phase, payload in (("baseline", baseline), ("candidate", candidate)):
             check()
-            if deadline - datetime.now(UTC) <= timedelta(seconds=75):
+            if deadline - datetime.now(UTC) <= timedelta(seconds=80):
                 return result("blocked", "Insufficient time remaining for an isolated test")
-            if sandbox.local_image() != scope["image_id"]:
-                return result("blocked", "Approved local image changed")
+            if phase != "baseline":
+                try:
+                    current_image = sandbox.local_image()
+                except (sandbox.ScopeUnavailable, sandbox.ScopeTimeout):
+                    return result("blocked", "Approved local image check failed")
+                if current_image != scope["image_id"]:
+                    return result("blocked", "Approved local image changed")
             expected_sha = scope["manifest"][phase + "_sha256"]
             _require(review._sha(payload) == expected_sha)
             observed = _stage(scope, phase, payload, check)
