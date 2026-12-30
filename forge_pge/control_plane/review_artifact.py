@@ -227,10 +227,13 @@ def compare_static_archives(baseline: bytes, candidate: bytes, scope: dict) -> d
 
 
 def _compare_text(baseline: bytes, candidate: bytes, scope: dict,
-                  *, baseline_sha: str | None = None) -> dict[str, Any]:
+                  *, baseline_sha: str | None = None,
+                  old_files: dict[str, tuple[bytes, int]] | None = None,
+                  new_files: dict[str, tuple[bytes, int]] | None = None) -> dict[str, Any]:
     if baseline_sha is None:
         baseline_sha = _sha(baseline)
-    old, new = _files(baseline), _files(candidate)
+    old = _files(baseline) if old_files is None else old_files
+    new = _files(candidate) if new_files is None else new_files
     paths = sorted(set(old) | set(new))
     changed = [name for name in paths if old.get(name) != new.get(name)]
     if len(changed) > MAX_CHANGED:
