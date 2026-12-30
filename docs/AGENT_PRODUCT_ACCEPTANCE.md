@@ -263,3 +263,34 @@ synthetic corpus and independent contracts before running that gate, record
 the actual model/revision, measured tokens, time, verified outcome and scope
 violations, and retain blocked/no-tests outcomes in the denominator. Do not
 tune on that held-out set or claim model performance based on reference repairs.
+
+### Private structured preference storage (first memory slice)
+
+The local authenticated backend now permits a deliberate owner selection
+of four typed project-scoped preference categories: export format, response
+length, code style and language. Values are fixed enumerations, not arbitrary
+text, transcripts, secrets or model-generated instructions. No implicit
+capture, vector index, cross-project sharing or prompt injection is enabled.
+The store requires a private file-backed SQLite database and a registered
+project. The loopback API uses the existing installation token and rejects
+external host/origin and cross-site requests.
+
+A preference has explicit manual provenance, optional expiry and a monotonic
+revision. Edit and forget operations use compare-and-set against the exact
+revision. Forget clears the active value and retains only the structured key,
+revision and timestamp marker to reject stale writes; expired values are
+excluded from recall and can be explicitly forgotten. SQLite deletion is not
+secure physical erasure, and historical backups and unrelated source or
+receipt data are not erased. The internal resolver accepts explicit
+selection references only, checks the exact active revision and project, and
+rejects the entire selection if any reference changed, expired or was
+forgotten. Nothing automatically repopulates a deleted preference.
+
+The actual sidecar lifecycle test restarts the private backend after forgetting
+a synthetic preference and checks the tombstone and stale-write rejection.
+Unit tests cover correction, expiration, malformed values, access boundaries
+and selected recall across a reopened database. This is an additive
+backend prerequisite; the Rust operation bridge, visible settings/editor and
+approval-bound prompt integration (including an exact captured model request
+after deletion) remain subsequent milestones. No memory influences any
+existing model request yet, and memory is never permission to expand scope.

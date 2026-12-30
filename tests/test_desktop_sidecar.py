@@ -61,6 +61,13 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
             events = client.get(event_path, headers=headers).json()["events"]
             assert [event["kind"] for event in events] == ["requested"]
             assert events[0]["scope_digest"] == action.json()["digest"]
+            memory_path = "/memory/projects/fixture"
+            assert client.get(memory_path).status_code == 401
+            preference = memory_path + "/export_format"
+            assert client.put(preference, headers=headers, json={"value": "csv", "expected_revision": 0}).status_code == 200
+            assert client.put(preference, headers=headers, json={"value": "xlsx", "expected_revision": 1}).status_code == 200
+            forgotten = client.delete(preference, headers=headers, params={"expected_revision": 2})
+            assert forgotten.status_code == 200 and forgotten.json()["value"] is None
             projects = client.get("/runtime/projects", headers=headers).json()
             assert projects[0]["id"] == "fixture"
             assert client.post("/runtime/runs/start", headers=headers, json={}).status_code == 404
@@ -74,6 +81,22 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
         assert db_path.is_file()
         with sqlite3.connect(db_path) as db:
             assert db.execute("SELECT title FROM inbox_sessions").fetchone() == ("Synthetic sidecar goal",)
+        # Actual sidecar restart must not resurrect a forgotten preference.
+        proc = subprocess.Popen([sys.executable, "-I", "-B", "-m", "forge_pge.control_plane.desktop"],
+                                env=env, cwd=state, stdin=subprocess.PIPE)
+        end = time.monotonic() + 15
+        while not marker.exists() and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        assert marker.is_file()
+        ready = json.loads(marker.read_text())
+        with httpx.Client(base_url=f"http://127.0.0.1:{ready['port']}", trust_env=False) as client:
+            assert client.get(memory_path, headers=headers).json() == [forgotten.json()]
+            assert client.put(preference, headers=headers, json={"value": "csv", "expected_revision": 1}).status_code == 409
+        proc.stdin.close()
+        assert proc.wait(timeout=8) == 0
+        assert not marker.exists()
+        with sqlite3.connect(db_path) as db:
+            assert db.execute("SELECT value, revision FROM desktop_project_preferences").fetchone() == (None, 3)
     finally:
         if proc.poll() is None:
             proc.kill()

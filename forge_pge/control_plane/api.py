@@ -475,3 +475,7 @@ app.include_router(providers_router)
 app.include_router(a2a_router)
 
 app.include_router(inbox_router, dependencies=[Depends(require_control_token)])
+
+from .personal_memory import router as memory_router
+
+app.include_router(memory_router, dependencies=[Depends(require_control_token)])

@@ -81,6 +81,8 @@ ROUTES = {
     "/repo-watch/projects/{project_id}/schedule": {"PUT", "DELETE"},
     "/repo-watch/projects/{project_id}/check": {"POST"},
     "/repo-watch/local-model": {"POST"},
+    "/memory/projects/{project_id}": {"GET"},
+    "/memory/projects/{project_id}/{key}": {"PUT", "DELETE"},
     "/inbox/sessions": {"GET", "POST"},
     "/inbox/sessions/{session_id}/tasks": {"GET", "POST"},
     "/inbox/sessions/{session_id}/events": {"GET"},
