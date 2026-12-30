@@ -271,6 +271,7 @@ def test_batch_verification_installed_sidecar(eligible_project, provider):
         while not ready.is_file() and time.monotonic() < end:
             assert proc.poll() is None
             time.sleep(0.05)
+        assert ready.is_file(), "Disposable desktop sidecar did not publish readiness"
         marker = json.loads(ready.read_text())
         assert marker["pid"] == proc.pid
         with httpx.Client(base_url=f"http://127.0.0.1:{marker['port']}", timeout=200, trust_env=False) as client:
@@ -296,6 +297,8 @@ def test_batch_verification_installed_sidecar(eligible_project, provider):
         proc.stdin.close()
         assert proc.wait(timeout=8) == 0
     finally:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
