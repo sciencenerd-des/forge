@@ -43,6 +43,28 @@ impl PreferenceKey {
             Self::Language => "language",
         }
     }
+
+    fn allows(self, value: PreferenceValue) -> bool {
+        matches!(
+            (self, value),
+            (
+                Self::ExportFormat,
+                PreferenceValue::Csv
+                    | PreferenceValue::Xlsx
+                    | PreferenceValue::Json
+                    | PreferenceValue::Markdown
+            ) | (
+                Self::AnswerLength,
+                PreferenceValue::Concise | PreferenceValue::Balanced | PreferenceValue::Detailed
+            ) | (
+                Self::CodeStyle,
+                PreferenceValue::Readable | PreferenceValue::Minimal
+            ) | (
+                Self::Language,
+                PreferenceValue::English | PreferenceValue::Bengali | PreferenceValue::Hindi
+            )
+        )
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -214,6 +236,9 @@ impl Request {
                 read(&format!("/memory/projects/{}", path_id(&project)?))
             }
             Self::SavePreference { project, key, body } => {
+                if !key.allows(body.value) {
+                    return Err("Invalid preference value for this key.");
+                }
                 if body.expected_revision > 2_147_483_646
                     || body
                         .expires_in_days
@@ -485,5 +510,10 @@ mod tests {
             (Request::Projects {}).route().unwrap().path,
             "/runtime/projects"
         );
+        let mismatched: Request = serde_json::from_str(
+            r#"{"op":"save_preference","project":"fixture","key":"export_format","body":{"value":"hindi","expected_revision":0}}"#,
+        )
+        .unwrap();
+        assert!(mismatched.route().is_err());
     }
 }
