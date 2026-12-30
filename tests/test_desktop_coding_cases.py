@@ -83,7 +83,8 @@ def test_trusted_oracle_sensitivity(case, tmp_path):
 
 
 def _receipt(states=("failed", "passed"), comparison="failure_to_pass"):
-    return {"status": states[-1], "verification_result": {"applied": False, "comparison": comparison,
+    return {"status": "blocked" if states[-1] == "no_tests" else states[-1],
+            "verification_result": {"applied": False, "comparison": comparison,
             "runs": [{"phase": name, "status": state, "exit_code": {"failed": 1, "passed": 0, "no_tests": 5}[state],
                       "isolation_config_verified": True, "cleanup": "removed", "container_id": char * 64}
                      for name, state, char in zip(("baseline", "candidate"), states, ("a", "b"))]}}
