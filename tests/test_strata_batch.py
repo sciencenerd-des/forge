@@ -675,3 +675,63 @@ def test_stale_selection_cannot_be_approved_or_rebound(remembered, provider):
     new = client.post(route, headers=HEADERS, json={**corrected, "id": str(uuid4())})
     assert new.status_code == 201 and new.json()["digest"] != body["digest"]
     assert not provider["requests"]
+
+
+@pytest.mark.skipif(os.getenv("FORGE_BATCH_BROWSER") != "1", reason="requires npm ci and Chrome")
+def test_memory_recall_browser_restart(remembered, project, provider, monkeypatch, tmp_path):
+    from forge_pge.control_plane import personal_memory as memory
+    client, engine = remembered
+    _, repo = project
+    api.ApprovalRecord.__table__.create(engine, checkfirst=True)
+    monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
+    monkeypatch.setattr(api, "list_project_snapshots", lambda: [
+        dict(id="fixture", name="Batch review exercise", repo_path=str(repo)),
+        dict(id="other", name="Other exercise", repo_path=str(repo))])
+    monkeypatch.setattr(api, "list_runtime_snapshots", lambda: [])
+    monkeypatch.setattr(api, "get_config_snapshot", lambda: {})
+    monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
+        control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
+
+    def browser_phase(phase):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(32)
+            server = uvicorn.Server(uvicorn.Config(api.app, lifespan="off", log_level="error"))
+            worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            worker.start()
+            try:
+                subprocess.run(["node", "tests/memory-recall.mjs"], cwd=Path(__file__).parents[1] / "web",
+                               env={**os.environ, "FORGE_CONTROL_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
+                                    "STRATA_FIXTURE_URL": provider["url"], "FORGE_RECALL_PHASE": phase,
+                                    "FORGE_RECALL_HASH": str(tmp_path / "goal-hash")}, check=True, timeout=100)
+            finally:
+                server.should_exit = True
+                worker.join(5)
+
+    browser_phase("prepare")
+    assert not provider["counts"] and not provider["generations"]
+    with inbox.SessionLocal() as db:
+        row = db.get(memory.ProjectPreference, ("fixture", "export_format"))
+        assert row.value is None and row.revision == 2
+        assert db.query(inbox.InboxTask).one().state == "pending"
+    engine.dispose()
+    reopened = create_engine(str(engine.url))
+    factory = sessionmaker(bind=reopened, expire_on_commit=False)
+    monkeypatch.setattr(api, "SessionLocal", factory)
+    monkeypatch.setattr(inbox, "SessionLocal", factory)
+    try:
+        assert client.put("/memory/projects/fixture/export_format", headers=HEADERS,
+                          json={"value": "csv", "expected_revision": 2}).is_success
+        browser_phase("reopen")
+        assert len(provider["generations"]) == 2
+        default, selected = (json.loads(body["messages"][1]["content"]) for body in provider["generations"])
+        assert set(default) == {"goal", "approved_files"}
+        assert selected["project_preferences"] == {"export_format": "csv"}
+        assert "xlsx" not in json.dumps(provider["generations"]) and "bengali" not in json.dumps(provider["generations"])
+        with inbox.SessionLocal() as db:
+            tasks = db.scalars(select(inbox.InboxTask).order_by(inbox.InboxTask.created_at)).all()
+            assert [task.state for task in tasks] == ["pending", "complete", "complete"]
+            assert all(task.receipt["status"] == "review_ready" for task in tasks[1:])
+            assert all(value not in json.dumps(task.receipt) for task in tasks[1:] for value in ("xlsx", "csv", "bengali"))
+    finally:
+        reopened.dispose()

@@ -17,7 +17,7 @@ export default function ProjectMemory({ projects, disabled }: { projects: Projec
   return <>
     <Heading title="Project memory">Save your preferences deliberately. Nothing is captured automatically or shared across projects.</Heading>
     <section className="panel stack">
-      <p>Private local storage. These preferences are not yet included in model requests or used as permission to perform actions.</p>
+      <p>Private local storage. Strata batch reviews can use only preferences you explicitly select and approve for that task. Memory never grants permission to perform actions.</p>
       <label>Memory project
         <select value={project?.id ?? ''} onChange={e => setSelected(e.target.value)} disabled={disabled}>
           <option value="">Choose a registered project</option>

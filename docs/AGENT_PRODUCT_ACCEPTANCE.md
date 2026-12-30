@@ -341,3 +341,22 @@ that happen to include an inferred preference. Task scopes and receipts
 store references rather than preference values; there is no automatic recall
 or inference fallback. The next desktop slice must expose explicit selection
 and review the exact values/revisions before approval.
+
+### Desktop selection and approval preview
+
+The Strata batch composer now has an unchecked "Use project preferences"
+control. Selection resets when choosing another project or task type and
+after saving a new scope. Only selected key/revision pairs are sent. The
+approval card shows current exact-revision values, project, manual provenance
+and expiry, and disables approval, readiness and run if a reference cannot be
+resolved or changes. It checks visible selections periodically, and the backend
+still checks at every critical boundary. Completed records show references
+rather than looking up new values. The Rust task bridge rejects arbitrary
+values, invalid projects, revisions, duplicates and memory on other actions.
+
+The browser regression uses two separate projects and the actual private
+SQLite API, forgets a selected revision from Settings while a scope is pending,
+closes the browser and backend, reopens the database, then checks that the
+old scope cannot launch, an unselected run sends no memory, and an explicitly
+selected fresh revision alone enters the counted synthetic model request.
+Native and real-model evidence remain separate.

@@ -9,7 +9,7 @@ import {
   GitBranch,
   ShieldCheck,
 } from 'lucide-react'
-import type { CodingOptions, CodingPreflight, InboxAction, InboxTask, ProjectSummary } from '../lib/control-plane'
+import type { CodingOptions, CodingPreflight, InboxAction, InboxTask, MemoryReference, ProjectSummary } from '../lib/control-plane'
 import {
   api,
   codingAction,
@@ -29,6 +29,8 @@ import {
 } from '../lib/workspace'
 import Workflow from '../Workflow'
 import ActivityTimeline from './ActivityTimeline'
+import { MemoryPicker, MemoryPreview } from './MemorySelection'
+import { useMemoryPreview } from '../lib/memory-preview'
 import { Alert, Empty, Facts, Filter, Heading, Receipt, Status } from '../ui'
 
 const actions = [
@@ -77,6 +79,8 @@ export default function Goals({
   }, [])
   const [modulePath, setModulePath] = useState('')
   const [effort, setEffort] = useState('low')
+  const [useMemory, setUseMemory] = useState(false)
+  const [memoryRefs, setMemoryRefs] = useState<MemoryReference[]>([])
   const [strataEndpoint, setStrataEndpoint] = useState('http://127.0.0.1:8080/v1')
   const batchReview = action === strataBatchAction
   const staticReview = action === strataAction || batchReview
@@ -100,6 +104,12 @@ export default function Goals({
   const eligible = projects.filter((p) => p.repo_path)
   const selected = goal?.project_id ?? (project || (eligible.length === 1 ? eligible[0].id : ''))
   const checkout = eligible.find((p) => p.id === selected)
+  const explicitMemory = batchReview && useMemory && memoryRefs.length > 0
+    ? { project_id: selected, preferences: memoryRefs } : undefined
+  function resetMemory() {
+    setUseMemory(false)
+    setMemoryRefs([])
+  }
   // Retention is not guaranteed merely by the review receipt. Only present
   // plausible scoped reviews; the backend rechecks actual payload and expiry.
   const sources = (goal?.tasks ?? []).filter(task =>
@@ -136,11 +146,13 @@ export default function Goals({
       }
       try {
         if (!draftOnly) {
-          const taskOptions = verification ? { source_review_id: sourceReview } : options
+          const taskOptions = verification ? { source_review_id: sourceReview }
+            : explicitMemory ? { ...options!, memory: explicitMemory } : options
           const key = JSON.stringify([session.id, action, taskOptions])
           if (taskRequest.current?.key !== key) taskRequest.current = { key, id: newRequestId() }
           await api.createInboxTask(session.id, taskRequest.current.id, action, taskOptions)
           taskRequest.current = undefined
+          resetMemory()
         }
       } finally {
         await goals.refresh()
@@ -160,6 +172,7 @@ export default function Goals({
   const blocked =
     disabled || operation.busy || !checkout || (!goal && !title.trim()) || !!goal?.unavailable
     || (verification && (!goal || !sourceSelected))
+    || (batchReview && useMemory && memoryRefs.length === 0)
   const composer = (
     <form
       className="panel composer stack"
@@ -202,7 +215,7 @@ export default function Goals({
               name="action"
               value={id}
               checked={action === id}
-              onChange={() => setAction(id)}
+              onChange={() => { setAction(id); resetMemory() }}
             />
           </label>
         ))}
@@ -293,6 +306,15 @@ export default function Goals({
               </select>
             </label>
           )}
+          {batchReview && checkout && (
+            <div className="stack">
+              <label className="row"><input type="checkbox" checked={useMemory} disabled={operation.busy || disabled}
+                onChange={e => { setUseMemory(e.target.checked); setMemoryRefs([]) }} />
+                Use project preferences (optional)</label>
+              {useMemory && <MemoryPicker key={selected} project={selected} disabled={operation.busy || disabled}
+                selected={memoryRefs} onSelect={setMemoryRefs} />}
+            </div>
+          )}
           {staticReview ? (
             <p>The endpoint must require a Strata API key and support exact counts for text chat.</p>
           ) : (
@@ -316,7 +338,7 @@ export default function Goals({
               aria-label="Project"
               value={selected}
               disabled={operation.busy}
-              onChange={(e) => setProject(e.target.value)}
+              onChange={(e) => { setProject(e.target.value); resetMemory() }}
             >
               <option value="">Select project</option>
               {eligible.map((p) => (
@@ -497,10 +519,14 @@ export function Task({
         (batchReview ? coding.execution === 'static_batch_review_only' && Array.isArray(coding.targets) && coding.targets.length >= 2 && coding.targets.length <= 3 : !!coding.target))) &&
     (!receipt || !!receipt.sandbox === !!sandbox)
   const active = state === 'pending' || state === 'approved'
+  const memoryPreview = useMemoryPreview(coding?.memory_project ?? '', coding?.memory_refs, coding?.memory_policy, active && batchReview, task.project_id)
+  const memoryAllowed = !memoryPreview.linked || (batchReview && coding?.memory_project === task.project_id && memoryPreview.ready)
   const ready = state === 'approved' && readiness?.digest === digest
   function change(action: Transition) {
     setPending(action)
     void perform(async () => {
+      if (['approve', 'check', 'run'].includes(action) && !memoryAllowed)
+        throw new Error('Selected preferences are unavailable or stale. Request a fresh scope.')
       if (action === 'check') {
         setReadiness(undefined)
         const key = secret.current?.value ?? ''
@@ -611,6 +637,8 @@ export function Task({
                     : 'Resolve HEAD at execution and read its root tree once. No file changes, tests or model calls.'}
             </p>
           )}
+          {batchReview && memoryPreview.linked && <MemoryPreview project={coding?.memory_project ?? ''}
+            refs={coding?.memory_refs} preview={memoryPreview} active={active} disabled={busy || disabled} />}
           {receipt && <Receipt row={receipt} />}
           {state === 'pending' || (state === 'approved' && !coding) ? (
             scope
@@ -670,7 +698,7 @@ export function Task({
               <>
                 <button
                   className="primary"
-                  disabled={busy || disabled}
+                  disabled={busy || disabled || !memoryAllowed}
                   onClick={() => change('approve')}
                 >
                   Approve{' '}
@@ -696,7 +724,7 @@ export function Task({
                 {coding && (
                   <button
                     className={ready ? undefined : 'primary'}
-                    disabled={busy || disabled}
+                    disabled={busy || disabled || !memoryAllowed}
                     onClick={() => change('check')}
                   >
                     Check coding readiness
@@ -704,7 +732,7 @@ export function Task({
                 )}
                 <button
                   className={coding && !ready ? undefined : 'primary'}
-                  disabled={busy || disabled || (!!coding && !ready)}
+                  disabled={busy || disabled || !memoryAllowed || (!!coding && !ready)}
                   onClick={() => change('run')}
                 >
                   Run approved{' '}

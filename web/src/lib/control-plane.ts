@@ -82,12 +82,23 @@ export interface CodingPreflight {
   request_limit: number
 }
 
+export interface MemoryReference {
+  key: PreferenceKey
+  revision: number
+}
+
+export interface MemorySelection {
+  project_id: string
+  preferences: MemoryReference[]
+}
+
 export interface CodingOptions {
   model: string
   target?: string
   targets?: string[]
   reasoning: string | null
   endpoint?: string
+  memory?: MemorySelection
 }
 
 export interface VerificationOptions {
@@ -147,6 +158,9 @@ interface CodingScope extends CodingOptions {
   dialect?: string
   execution?: 'static_review_only' | 'static_batch_review_only'
   candidate_retention?: 'private_sqlite_candidate_24h_v1'
+  memory_project?: string
+  memory_refs?: string[]
+  memory_policy?: 'explicit_revision_projection_v1'
   candidate_runner_sha256: string
   prompt_sha256: string
 }

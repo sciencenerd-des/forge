@@ -25,7 +25,7 @@ pub enum TaskOperation {
     Cancel,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PreferenceKey {
     ExportFormat,
@@ -68,6 +68,42 @@ pub struct PreferenceWrite {
     value: PreferenceValue,
     expected_revision: u32,
     expires_in_days: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryReference {
+    key: PreferenceKey,
+    revision: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemorySelection {
+    project_id: String,
+    preferences: Vec<MemoryReference>,
+}
+
+fn validate_task_memory(body: &Value) -> Result<(), &'static str> {
+    if let Some(raw) = body.get("memory").filter(|value| !value.is_null()) {
+        if body.get("action").and_then(Value::as_str) != Some("review.strata_python_batch.v1") {
+            return Err("Memory is available only for a Strata batch review.");
+        }
+        let selection: MemorySelection =
+            serde_json::from_value(raw.clone()).map_err(|_| "Invalid memory selection.")?;
+        path_id(&selection.project_id)?;
+        let refs = &selection.preferences;
+        if refs.is_empty()
+            || refs.len() > 4
+            || refs.iter().enumerate().any(|(i, reference)| {
+                !(1..=2_147_483_647).contains(&reference.revision)
+                    || refs[..i].iter().any(|previous| previous.key == reference.key)
+            })
+        {
+            return Err("Invalid memory revision selection.");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -175,11 +211,14 @@ impl Request {
             }
             Self::Tasks { session } => read(&format!("/inbox/sessions/{session}/tasks")),
             Self::Events { session } => read(&format!("/inbox/sessions/{session}/events")),
-            Self::CreateTask { session, body } => write(
-                Method::POST,
-                format!("/inbox/sessions/{session}/tasks"),
-                Some(body),
-            ),
+            Self::CreateTask { session, body } => {
+                validate_task_memory(&body)?;
+                write(
+                    Method::POST,
+                    format!("/inbox/sessions/{session}/tasks"),
+                    Some(body),
+                )
+            }
             Self::Task {
                 session,
                 task,
@@ -354,6 +393,32 @@ pub fn send(service: Service, request: Request) -> Result<Reply, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_memory_selection_accepts_only_typed_references() {
+        let session = Uuid::nil();
+        let body = serde_json::json!({
+            "id": Uuid::from_u128(2), "action": "review.strata_python_batch.v1",
+            "memory": {"project_id": "fixture", "preferences": [{"key":"export_format","revision":1}]}
+        });
+        let route = Request::CreateTask { session, body: body.clone() }.route().unwrap();
+        assert_eq!(route.body, Some(body.clone()));
+        assert!(route.provider.is_none());
+        for invalid in [
+            serde_json::json!({"project_id":"../other","preferences":[{"key":"export_format","revision":1}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[{"key":"export_format","revision":1,"value":"csv"}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[{"key":"export_format","revision":0}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[{"key":"language","revision":1},{"key":"language","revision":2}]}),
+            serde_json::json!({"project_id":"fixture","preferences":[]}),
+        ] {
+            let mut bad = body.clone();
+            bad["memory"] = invalid;
+            assert!(Request::CreateTask { session, body: bad }.route().is_err());
+        }
+        let mut bad = body;
+        bad["action"] = serde_json::json!("repo_watch.check_head.v1");
+        assert!(Request::CreateTask { session, body: bad }.route().is_err());
+    }
 
     #[test]
     fn candidate_verification_uses_existing_keyless_task_operations() {
