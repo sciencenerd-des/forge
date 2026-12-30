@@ -269,6 +269,20 @@ export interface ProjectSummary {
   task_completed: number
 }
 
+export type PreferenceKey = 'export_format' | 'answer_length' | 'code_style' | 'language'
+export type PreferenceValue = 'csv' | 'xlsx' | 'json' | 'markdown' | 'concise' | 'balanced' | 'detailed' |
+  'readable' | 'minimal' | 'english' | 'bengali' | 'hindi'
+
+export interface ProjectPreference {
+  key: PreferenceKey
+  value: PreferenceValue | null
+  revision: number
+  status: 'active' | 'expired' | 'forgotten'
+  source: 'manual_owner_selection'
+  updated_at: string
+  expires_at: string | null
+}
+
 export class ControlPlaneClient {
   private readonly baseUrl: string
   private readonly token: string
@@ -320,6 +334,28 @@ export class ControlPlaneClient {
       method: 'POST', headers: { 'X-Forge-Unsloth': key }, body: JSON.stringify(options ?? {}),
       redirect: 'error', cache: 'no-store', mode: 'same-origin', signal: AbortSignal.timeout(125000),
     })
+  }
+
+  private preferencePath(project: string, key?: PreferenceKey): string {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(project) || (!desktop &&
+      (this.baseUrl !== '/api' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)))) {
+      throw new Error('Private registered local project required.')
+    }
+    return '/memory/projects/' + project + (key ? '/' + key : '')
+  }
+
+  listPreferences(project: string): Promise<ProjectPreference[]> {
+    return this.request(this.preferencePath(project))
+  }
+
+  savePreference(project: string, key: PreferenceKey, value: PreferenceValue, expectedRevision: number, days: number | null): Promise<ProjectPreference> {
+    return this.request(this.preferencePath(project, key), {
+      method: 'PUT', body: JSON.stringify({ value, expected_revision: expectedRevision, expires_in_days: days }),
+    })
+  }
+
+  forgetPreference(project: string, key: PreferenceKey, expectedRevision: number): Promise<ProjectPreference> {
+    return this.request(this.preferencePath(project, key) + '?expected_revision=' + expectedRevision, { method: 'DELETE' })
   }
 
   listWatchSchedules(): Promise<WatchSchedule[]> {

@@ -294,3 +294,27 @@ backend prerequisite; the Rust operation bridge, visible settings/editor and
 approval-bound prompt integration (including an exact captured model request
 after deletion) remain subsequent milestones. No memory influences any
 existing model request yet, and memory is never permission to expand scope.
+
+### Operator memory editor and desktop bridge
+
+Settings → Project memory exposes the four structured preferences only after
+explicitly selecting a registered project. Current value, source, revision,
+status and timestamp/expiry are visible. Editing requires a chosen value and
+an explicit save; forgetting requires a separate confirmation. Stale writes
+fail closed with a refresh action. Switching projects remounts the editor;
+no cached preference from the previous project remains visible. The page
+clearly says these preferences do not yet appear in prompts and explains
+the difference between active forgetting and physical erasure.
+
+The Rust bridge accepts fixed typed read/save/forget operations, validates
+project IDs, key/value enums, revision and expiry, and never requests a local
+provider key. There is no arbitrary route or remote memory request. The
+development proxy also rejects nonlocal/noncanonical backend targets for the
+memory route, encoded aliases and foreign origins. An installed-runtime Rust
+smoke test uses the actual bridge, saves and forgets, then restarts the
+sidecar and reads the forgotten marker. Real browser CI exercises editing,
+project separation, stale-tab conflict, deliberate forgetting and reload
+against the real private SQLite backend at a 390px viewport. Neither the
+editor nor the bridge enables model recall; that needs an explicitly selected
+revision set bound to approval, exact counted prompt projection, and recheck
+before dispatch, including captured prompt deletion-through-restart tests.

@@ -126,3 +126,45 @@ def test_duplicate_selection_and_corrupt_value_block(private):
         db.commit()
         with pytest.raises(HTTPException, match="changed"):
             memory.resolve_selected(db, "fixture", [ref(1)])
+
+
+def test_memory_browser(private, monkeypatch):
+    import os
+    import socket
+    import subprocess
+    from pathlib import Path
+    from threading import Thread
+
+    import uvicorn
+
+    if os.getenv("FORGE_MEMORY_BROWSER") != "1":
+        pytest.skip("requires npm ci and Chrome")
+    _, engine = private
+    api.ApprovalRecord.__table__.create(engine, checkfirst=True)
+    monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
+    monkeypatch.setattr(api, "list_project_snapshots", lambda: [
+        dict(id="fixture", name="Fixture", repo_path="/synthetic/fixture"),
+        dict(id="other", name="Other", repo_path="/synthetic/other"),
+    ])
+    monkeypatch.setattr(api, "list_runtime_snapshots", lambda: [])
+    monkeypatch.setattr(api, "get_config_snapshot", lambda: {})
+    monkeypatch.setattr(api, "get_system_snapshot", lambda: dict(
+        control_plane=dict(pid=44, status="running"), gateway=dict(pid=None, status="stopped"), active_pge_runs=0))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(32)
+        server = uvicorn.Server(uvicorn.Config(api.app, lifespan="off", log_level="error"))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            subprocess.run(["node", "tests/project-memory.mjs"], cwd=Path(__file__).parents[1] / "web",
+                           env={**os.environ, "FORGE_CONTROL_URL": f"http://127.0.0.1:{listener.getsockname()[1]}"},
+                           check=True, timeout=120)
+        finally:
+            server.should_exit = True
+            worker.join(5)
+    with inbox.SessionLocal() as db:
+        rows = db.scalars(select(memory.ProjectPreference)).all()
+        assert [(row.project_id, row.key, row.value, row.revision) for row in rows] == [
+            ("fixture", "export_format", None, 3)]
+        assert db.scalars(select(inbox.InboxTask)).all() == []

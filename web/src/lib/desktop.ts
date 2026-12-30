@@ -42,6 +42,13 @@ function operation(path: string, init: RequestInit, provider?: Provider): Bridge
     if (method === 'POST' && Object.hasOwn(taskActions, action))
       return { op: 'task', operation: taskActions[action], session, task: id, body, provider }
   }
+  const memory = /^\/memory\/projects\/([a-zA-Z0-9_-]{1,64})(?:\/(export_format|answer_length|code_style|language)(?:\?expected_revision=([1-9][0-9]{0,9}))?)?$/.exec(path)
+  if (memory && !provider) {
+    const [, project, key, revision] = memory
+    if (!key && method === 'GET') return { op: 'preferences', project }
+    if (key && !revision && method === 'PUT') return { op: 'save_preference', project, key, body }
+    if (key && revision && method === 'DELETE') return { op: 'forget_preference', project, key, expected_revision: Number(revision) }
+  }
   const repo = /^\/repo-watch\/projects\/([a-zA-Z0-9_-]+)\/(schedule|check)$/.exec(path)
   if (repo) {
     const [, project, action] = repo

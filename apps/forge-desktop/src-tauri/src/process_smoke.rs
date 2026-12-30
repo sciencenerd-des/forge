@@ -99,6 +99,17 @@ fn rust_owns_real_python_and_persists_an_approved_git_receipt() {
         provider: None,
     });
     assert_eq!(result["receipt"]["status"], "passed");
+    let preference = call(serde_json::from_value(json!({
+        "op": "save_preference", "project": "fixture", "key": "export_format",
+        "body": {"value": "csv", "expected_revision": 0, "expires_in_days": 7}
+    })).unwrap());
+    assert_eq!(preference["value"], "csv");
+    let forgotten = call(serde_json::from_value(json!({
+        "op": "forget_preference", "project": "fixture", "key": "export_format",
+        "expected_revision": 1
+    })).unwrap());
+    assert_eq!(forgotten["status"], "forgotten");
+    assert_eq!(forgotten["value"], Value::Null);
     assert_eq!(runtime.stop().state, "stopped");
     assert!(endpoint
         .http
@@ -111,6 +122,10 @@ fn rust_owns_real_python_and_persists_an_approved_git_receipt() {
         serde_json::to_value(send(runtime.service().unwrap(), Request::Tasks { session }).unwrap())
             .unwrap();
     assert_eq!(persisted["body"][0]["receipt"]["status"], "passed");
+    let preference_after_restart = serde_json::to_value(
+        send(runtime.service().unwrap(), Request::Preferences { project: "fixture".into() }).unwrap(),
+    ).unwrap();
+    assert_eq!(preference_after_restart["body"], json!([forgotten]));
     runtime.stop();
 
     // Upgrade/restart verification uses a consistent SQLite backup, not a

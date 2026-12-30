@@ -675,3 +675,7 @@ dt {
     left: 9px;
   }
 }
+
+.tabs {
+  flex-wrap: wrap;
+}

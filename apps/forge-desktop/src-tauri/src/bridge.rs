@@ -25,6 +25,51 @@ pub enum TaskOperation {
     Cancel,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceKey {
+    ExportFormat,
+    AnswerLength,
+    CodeStyle,
+    Language,
+}
+
+impl PreferenceKey {
+    fn path(self) -> &'static str {
+        match self {
+            Self::ExportFormat => "export_format",
+            Self::AnswerLength => "answer_length",
+            Self::CodeStyle => "code_style",
+            Self::Language => "language",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceValue {
+    Csv,
+    Xlsx,
+    Json,
+    Markdown,
+    Concise,
+    Balanced,
+    Detailed,
+    Readable,
+    Minimal,
+    English,
+    Bengali,
+    Hindi,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreferenceWrite {
+    value: PreferenceValue,
+    expected_revision: u32,
+    expires_in_days: Option<u16>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -53,6 +98,19 @@ pub enum Request {
         operation: TaskOperation,
         body: Value,
         provider: Option<Provider>,
+    },
+    Preferences {
+        project: String,
+    },
+    SavePreference {
+        project: String,
+        key: PreferenceKey,
+        body: PreferenceWrite,
+    },
+    ForgetPreference {
+        project: String,
+        key: PreferenceKey,
+        expected_revision: u32,
     },
     Receipts {},
     Schedules {},
@@ -151,6 +209,41 @@ impl Request {
                         Some(body),
                     )
                 }
+            }
+            Self::Preferences { project } => {
+                read(&format!("/memory/projects/{}", path_id(&project)?))
+            }
+            Self::SavePreference { project, key, body } => {
+                if body.expected_revision > 2_147_483_646
+                    || body
+                        .expires_in_days
+                        .is_some_and(|days| !(1..=365).contains(&days))
+                {
+                    return Err("Invalid preference revision or expiry.");
+                }
+                write(
+                    Method::PUT,
+                    format!("/memory/projects/{}/{}", path_id(&project)?, key.path()),
+                    Some(serde_json::to_value(body).map_err(|_| "Invalid preference.")?),
+                )
+            }
+            Self::ForgetPreference {
+                project,
+                key,
+                expected_revision,
+            } => {
+                if !(1..=2_147_483_646).contains(&expected_revision) {
+                    return Err("Invalid preference revision.");
+                }
+                write(
+                    Method::DELETE,
+                    format!(
+                        "/memory/projects/{}/{}?expected_revision={expected_revision}",
+                        path_id(&project)?,
+                        key.path()
+                    ),
+                    None,
+                )
             }
             Self::Receipts {} => read("/repo-watch/receipts"),
             Self::Schedules {} => read("/repo-watch/schedules"),
@@ -306,6 +399,57 @@ mod tests {
             operation: TaskOperation::Run,
             body: Value::Null,
             provider: Some(Provider::Strata)
+        }
+        .route()
+        .is_err());
+    }
+
+    #[test]
+    fn preference_operations_are_typed_local_and_keyless() {
+        let list: Request =
+            serde_json::from_str(r#"{"op":"preferences","project":"fixture"}"#).unwrap();
+        let route = list.route().unwrap();
+        assert_eq!(route.method, Method::GET);
+        assert_eq!(route.path, "/memory/projects/fixture");
+        assert!(route.provider.is_none());
+        let write: Request = serde_json::from_value(serde_json::json!({
+            "op": "save_preference", "project": "fixture", "key": "export_format",
+            "body": {"value": "csv", "expected_revision": 0, "expires_in_days": 7}
+        }))
+        .unwrap();
+        let route = write.route().unwrap();
+        assert_eq!(route.method, Method::PUT);
+        assert_eq!(route.path, "/memory/projects/fixture/export_format");
+        assert_eq!(route.body.unwrap()["value"], "csv");
+        assert!(route.provider.is_none());
+        let forget: Request = serde_json::from_str(
+            r#"{"op":"forget_preference","project":"fixture","key":"export_format","expected_revision":1}"#,
+        )
+        .unwrap();
+        let route = forget.route().unwrap();
+        assert_eq!(route.method, Method::DELETE);
+        assert_eq!(
+            route.path,
+            "/memory/projects/fixture/export_format?expected_revision=1"
+        );
+        assert!(route.body.is_none() && route.provider.is_none());
+        for invalid in [
+            r#"{"op":"preferences","project":"fixture","provider":"strata"}"#,
+            r#"{"op":"save_preference","project":"fixture","key":"url","body":{"value":"csv","expected_revision":0}}"#,
+            r#"{"op":"save_preference","project":"fixture","key":"export_format","body":{"value":"secret","expected_revision":0}}"#,
+            r#"{"op":"save_preference","project":"fixture","key":"export_format","body":{"value":"csv","expected_revision":0,"source":"model"}}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(invalid).is_err());
+        }
+        assert!(Request::Preferences {
+            project: "../health".into()
+        }
+        .route()
+        .is_err());
+        assert!(Request::ForgetPreference {
+            project: "fixture".into(),
+            key: PreferenceKey::ExportFormat,
+            expected_revision: 0,
         }
         .route()
         .is_err());
