@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -140,15 +142,28 @@ def private_candidate_database(db: Session) -> bool:
     # changes, in-memory SQLite, or implicit retention on an insecure file.
     try:
         bind = db.get_bind()
-        if bind.dialect.name != "sqlite" or not bind.url.database:
+        db_name = bind.url.database
+        if bind.dialect.name != "sqlite" or not db_name or db_name == ":memory:":
             return False
-        path = Path(bind.url.database)
-        return path.is_file() and not path.is_symlink() and not (path.stat().st_mode & 0o077)
+        info = os.lstat(db_name)
+        if not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o077):
+            return False
+        if hasattr(os, "getuid") and info.st_uid != os.getuid():
+            return False
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                side = os.lstat(db_name + suffix)
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(side.st_mode) or (side.st_mode & 0o077)
+                    or (hasattr(os, "getuid") and side.st_uid != os.getuid())):
+                return False
+        return True
     except (AttributeError, OSError):
         return False
 
 
-def purge_private_candidates(db: Session, stamp: str) -> None:
+def purge_private_candidates(db: Session, stamp: str) -> bool:
     valid = select(InboxTask.id).join(InboxSession, InboxTask.session_id == InboxSession.id).where(
         InboxTask.project_id == InboxSession.project_id, InboxTask.state == "complete",
         InboxTask.action == batch.ACTION)
@@ -156,16 +171,19 @@ def purge_private_candidates(db: Session, stamp: str) -> None:
     # A quiet maintenance tick should not compete for a SQLite write lock.
     if db.scalar(select(InboxCandidate.task_id).where(expired_or_orphan).limit(1)) is not None:
         db.execute(delete(InboxCandidate).where(expired_or_orphan))
+        return True
+    return False
 
 
 def maintain_private_candidates() -> None:
     """Remove expired/orphan payloads on startup and maintenance ticks."""
     with SessionLocal() as db:
         bind = db.get_bind()
-        if (bind.dialect.name == "sqlite" and bind.url.database
-                and Path(bind.url.database).is_file()):
-            purge_private_candidates(db, now())
-            db.commit()
+        db_name = bind.url.database
+        if (bind.dialect.name == "sqlite" and db_name and db_name != ":memory:"
+                and Path(db_name).is_file() and not Path(db_name).is_symlink()):
+            if purge_private_candidates(db, now()):
+                db.commit()
 
 
 def _approval_envelope(row: InboxTask, scope: dict) -> dict:
@@ -194,7 +212,6 @@ def save_private_candidate(db: Session, row: InboxTask, scope: dict, receipt: di
                            artifact: bytes, stamp: str) -> None:
     """Call only after the completion CAS wins, in the same transaction."""
     digest = row.digest
-    identity = _candidate_identity(scope, receipt, digest, artifact)
     if (receipt["id"] != row.id or receipt["project_id"] != row.project_id
             or review.digest(_approval_envelope(row, scope)) != digest):
         raise review.ReviewBlocked("Private candidate owner mismatch")
@@ -203,6 +220,7 @@ def save_private_candidate(db: Session, row: InboxTask, scope: dict, receipt: di
     if not all(coding.MODULE.fullmatch(path) and path not in verifier.PROTECTED
                for path in scope["coding"]["targets"]):
         return
+    identity = _candidate_identity(scope, receipt, digest, artifact)
     purge_private_candidates(db, stamp)
     if db.scalar(select(func.count()).select_from(InboxCandidate)) >= ARTIFACT_CAP:
         return
@@ -219,7 +237,9 @@ def private_candidate_evidence(db: Session, *, task_id: str, session_id: str, pr
     if (row is None or owner is None or row.session_id != session_id
             or row.project_id != project_id or owner.project_id != project_id
             or row.action != batch.ACTION or row.state != "complete" or not row.receipt
-            or row.sandbox_job is None or not private_candidate_database(db)):
+            or row.sandbox_job is None
+            or row.sandbox_job.scope.get("coding", {}).get("candidate_retention") != batch.RETENTION
+            or not private_candidate_database(db)):
         raise review.ReviewBlocked("Private candidate unavailable")
     record = db.get(InboxCandidate, task_id)
     if record is None or record.expires_at <= now():

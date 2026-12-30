@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { api, date, taskName, useFeed, type Goal } from '../lib/workspace'
 import { Status } from '../ui'
 import type { InboxEvent } from '../lib/control-plane'
@@ -17,10 +17,15 @@ const labels: Record<InboxEvent['kind'], string> = {
 export default function ActivityTimeline({ goal }: { goal: Goal }) {
   const read = useCallback(() => api.listInboxEvents(goal.id), [goal.id])
   const { data, error, refresh } = useFeed(read, 5000)
-  const byId = new Map(goal.tasks.map((task) => [task.id, task]))
+  const byId = useMemo(
+    () => new Map(goal.tasks.map((task) => [task.id, task])),
+    [goal.tasks],
+  )
   // Older runtimes and old tasks may have no journal. Never invent events
   // from the current state or mistake a claim for a completed operation.
-  const events = data?.schema_version === 1 && Array.isArray(data.events) ? data.events : []
+  const compatible = data?.schema_version === 1 && Array.isArray(data.events)
+  const events = compatible ? data.events : []
+  const unavailable = Boolean(error) || (Boolean(data) && !compatible)
   return (
     <section className="panel stack" aria-labelledby="activity-heading">
       <div className="spread">
@@ -28,9 +33,9 @@ export default function ActivityTimeline({ goal }: { goal: Goal }) {
         <button type="button" className="plain" onClick={() => void refresh()}>Refresh activity</button>
       </div>
       <p>Recorded transitions only. Earlier activity may not have been journaled.</p>
-      {error ? <p role="status">Activity unavailable. Saved tasks are shown above.</p> : null}
-      {!error && !data ? <p>Loading activity…</p> : null}
-      {!error && data && !events.length ? <p>No recorded events for this goal.</p> : null}
+      {unavailable ? <p role="status">Activity unavailable. Saved tasks are shown above.</p> : null}
+      {!unavailable && !data ? <p>Loading activity…</p> : null}
+      {!unavailable && data && !events.length ? <p>No recorded events for this goal.</p> : null}
       {events.length > 0 && (
         <ol className="list" aria-label="Recorded task events">
           {events.map((event) => {
@@ -47,7 +52,7 @@ export default function ActivityTimeline({ goal }: { goal: Goal }) {
           })}
         </ol>
       )}
-      {data?.older_before != null && <p>Showing the latest 100 recorded events.</p>}
+      {compatible && data.older_before != null && <p>Showing the latest 100 recorded events.</p>}
     </section>
   )
 }
