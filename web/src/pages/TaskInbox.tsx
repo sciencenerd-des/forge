@@ -534,6 +534,12 @@ export function Task({
           {state === 'checking' && (
             <p role="status">Claim saved. Waiting for a receipt. Do not rerun this task.</p>
           )}
+          {state === 'checking' && staticReview && (
+            <p>
+              A saved claim does not confirm Strata is still computing after a restart.
+              Cancel prevents patch publication; it may not stop local model computation.
+            </p>
+          )}
           {state === 'checking' && task.recover_after && (
             <p>
               Interrupted claims can be resolved after {date(task.recover_after)}. Recovery records a

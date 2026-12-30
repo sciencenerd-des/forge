@@ -431,6 +431,27 @@ try {
   await button('Resolve interrupted claim').click()
   await show('Interrupted claim')
   assert.equal(writes.filter((p) => p.endsWith('/run')).length, 2)
+  const interruptedReview = task(sessions[0].id, randomUUID(), 'review.strata_python.v1')
+  Object.assign(interruptedReview, {
+    state: 'checking', recoverable: false, recover_after: stamp,
+    sandbox: {
+      ...sandbox, image_id: null,
+      coding: {
+        run_id: interruptedReview.id, goal_id: interruptedReview.session_id,
+        goal: sessions[0].title, provider: 'strata', target: 'fixture.py',
+        model: 'fixture-qwen', endpoint: 'http://127.0.0.1:8080/v1',
+        candidate_runner_sha256: '2'.repeat(64), prompt_sha256: '3'.repeat(64),
+      },
+    },
+  })
+  tasks.unshift(interruptedReview)
+  await button('Refresh workspace').click()
+  await show('A saved claim does not confirm Strata is still computing after a restart.')
+  await show('Cancel prevents patch publication; it may not stop local model computation.')
+  assert(await button('Cancel run').isEnabled())
+  assert(await button('Resolve interrupted claim').isDisabled())
+  tasks.shift()
+  await button('Refresh workspace').click()
   stale = true
   await button('Refresh workspace').click()
   await show('Some task histories')

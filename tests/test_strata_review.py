@@ -4,13 +4,18 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
 
+import httpx
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
@@ -51,7 +56,7 @@ def review_project(setup_inbox, monkeypatch):
 @pytest.fixture
 def wire():
     state = {"mode": "", "counts": [], "completions": [], "paths": [],
-             "entered": Event(), "release": Event(), "port": 0}
+             "entered": Event(), "release": Event(), "port": 0, "pause_seconds": 8}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -63,10 +68,10 @@ def wire():
             self.send_header("Content-Length", str(len(body)))
             for name, val in headers.items():
                 self.send_header(name, val)
-            self.end_headers()
             try:
+                self.end_headers()
                 self.wfile.write(body)
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionResetError):
                 pass
 
         def authenticated(self):
@@ -119,7 +124,7 @@ def wire():
             state["completions"].append(req)
             state["entered"].set()
             if mode == "pause":
-                state["release"].wait(8)
+                state["release"].wait(state["pause_seconds"])
             user = json.loads(req["messages"][-1]["content"])
             assert user["target"] == TARGET and user["goal"] == GOAL
             assert user["read_file_result"] == SOURCE
@@ -371,6 +376,186 @@ def test_strata_review_cancel_prevents_patch_publication(review_project, wire):
         wire["release"].set()
         assert run.result(6).json() == stopped.json()
     assert len(wire["completions"]) == 1
+
+
+def _until(predicate, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.05)
+    pytest.fail("Timed out waiting for the disposable sidecar")
+
+
+@pytest.fixture
+def restart_workspace(tmp_path):
+    repo = tmp_path / "synthetic"
+    repo.mkdir()
+    target = repo / TARGET
+    target.parent.mkdir()
+    target.write_text(SOURCE)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "restart fixture"], cwd=repo, check=True)
+    target.write_text("dirty local work must not be read\n")
+    state = tmp_path / "state"
+    state.mkdir()
+    config = tmp_path / "runtime.json"
+    config.write_text(json.dumps({"python": sys.executable, "projects": [
+        {"id": "fixture", "name": "Synthetic restart", "checkout": str(repo)},
+    ]}))
+    return state, config, repo
+
+
+@contextmanager
+def _sidecar(workspace):
+    state, config, _ = workspace
+    # A different readiness file and bearer for each actual process.
+    # The SQLite database remains the same; no user data is involved.
+    token = uuid4().hex + uuid4().hex
+    marker = state.parent / (token[:12] + ".ready.json")
+    env = {**os.environ, "FORGE_HOME": str(state), "FORGE_CONTROL_TOKEN": token,
+           "FORGE_DESKTOP_CONFIG": str(config), "FORGE_DESKTOP_READY": str(marker)}
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-m", "forge_pge.control_plane.desktop"],
+                            env=env, cwd=state, stdin=subprocess.PIPE)
+    try:
+        def read_ready():
+            assert proc.poll() is None, "Disposable sidecar exited before readiness"
+            return json.loads(marker.read_text()) if marker.is_file() else None
+        ready = _until(read_ready)
+        assert ready["pid"] == proc.pid
+        headers = {"Authorization": "Bearer " + token}
+        with httpx.Client(base_url=f"http://127.0.0.1:{ready['port']}", headers=headers,
+                          trust_env=False, timeout=5) as client:
+            assert client.get("/inbox/sessions").status_code == 200
+            yield proc, client, ready["port"], headers
+    finally:
+        if proc.poll() is None:
+            proc.stdin.close()
+            try:
+                assert proc.wait(timeout=8) == 0
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise
+        elif proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+        marker.unlink(missing_ok=True)
+
+
+def _new_restart_task(client, wire):
+    session, task = str(uuid4()), str(uuid4())
+    sessions = client.post("/inbox/sessions", json={
+        "id": session, "project_id": "fixture", "title": GOAL,
+    })
+    assert sessions.status_code == 201, sessions.text
+    route = f"/inbox/sessions/{session}/tasks"
+    created = client.post(route, json={"id": task, "action": inbox.strata.ACTION,
+                                      "target": TARGET, "model": MODEL, "endpoint": wire["url"]})
+    assert created.status_code == 201, created.text
+    body = {"digest": created.json()["digest"]}
+    endpoint = route + "/" + task
+    assert client.post(endpoint + "/decision", json={**body, "approved": True}).is_success
+    return route, endpoint, body, task
+
+
+def _unread_request(port, headers, endpoint, body):
+    # A real HTTP client that never consumes the launch response. Its
+    # lifetime is independent of the provider's held loopback response.
+    raw = json.dumps(body).encode()
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    request = (f"POST {endpoint}/code HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+               f"Authorization: {headers['Authorization']}\r\nX-Forge-Strata: {KEY}\r\n"
+               f"Content-Type: application/json\r\nContent-Length: {len(raw)}\r\n"
+               "Connection: close\r\n\r\n").encode()
+    try:
+        sock.sendall(request + raw)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def test_strata_sidecar_crash_during_generation_never_replays(restart_workspace, wire):
+    wire.update(mode="pause", pause_seconds=30)
+    state, _, repo = restart_workspace
+    with _sidecar(restart_workspace) as (proc, client, port, headers):
+        route, endpoint, body, task = _new_restart_task(client, wire)
+        with _unread_request(port, headers, endpoint, body):
+            assert wire["entered"].wait(10), "Fixture never received the generation request"
+            claimed = client.get(route).json()[0]
+            assert claimed["id"] == task and claimed["state"] == "checking"
+            assert claimed["receipt"] is None and claimed["claimed_at"] and claimed["recover_after"]
+            assert not claimed["recoverable"]
+            # Stop only this disposable process, after the committed claim and
+            # before releasing the synthetic provider. No real model is touched.
+            proc.kill()
+            proc.wait(timeout=5)
+    wire["release"].set()
+    assert len(wire["completions"]) == 1
+
+    with _sidecar(restart_workspace) as (new, client, _, _):
+        assert new.pid != proc.pid
+        assert client.get(route).json() == [claimed]
+        calls = wire["paths"].copy()
+        replay = client.post(endpoint + "/code", headers={"X-Forge-Strata": KEY}, json=body)
+        assert replay.is_success and replay.json() == claimed
+        assert client.post(endpoint + "/recover", json=body).status_code == 409
+        # Expire the exact claim in the disposable database, avoiding a
+        # 330-second sleep or shortening any production timeout.
+        with closing(sqlite3.connect(state / "control.db")) as db, db:
+            changed = db.execute(
+                "UPDATE inbox_sandbox_jobs SET recover_after=? WHERE task_id=? AND recover_after=?",
+                ("2000-01-01T00:00:00.000000+00:00", task, claimed["recover_after"]),
+            )
+            assert changed.rowcount == 1
+        assert client.get(route).json()[0]["recoverable"]
+        resolved = client.post(endpoint + "/recover", json=body)
+        assert resolved.is_success, resolved.text
+        row = resolved.json()
+        assert row["id"] == task and row["state"] == "complete"
+        receipt = row["receipt"]
+        assert receipt["status"] == "blocked" and "outcome unknown" in receipt["reason"]
+        assert receipt["checks"] == [] and not receipt.get("review")
+        assert receipt["cleanup"] == "not_attempted"
+        assert client.post(endpoint + "/code", headers={"X-Forge-Strata": KEY}, json=body).json() == row
+        assert client.post(endpoint + "/recover", json=body).json() == row
+        assert wire["paths"] == calls
+    assert len(wire["completions"]) == 1
+    assert (repo / TARGET).read_text() == "dirty local work must not be read\n"
+    assert not (repo / "unexpected-execution").exists()
+
+
+def test_strata_sidecar_lost_response_preserves_exact_committed_receipt(restart_workspace, wire):
+    wire.update(mode="pause", pause_seconds=30)
+    _, _, repo = restart_workspace
+    with _sidecar(restart_workspace) as (proc, client, port, headers):
+        route, endpoint, body, task = _new_restart_task(client, wire)
+        with _unread_request(port, headers, endpoint, body):
+            assert wire["entered"].wait(10)
+            wire["release"].set()
+            def completed():
+                row = client.get(route).json()[0]
+                return row if row["state"] == "complete" else None
+            saved = _until(completed)
+            assert saved["id"] == task
+            _receipt(saved["receipt"])
+            # The launch client has not read its response. The
+            # independent read proves the receipt transaction has committed.
+            proc.kill()
+            proc.wait(timeout=5)
+    with _sidecar(restart_workspace) as (new, client, _, _):
+        assert new.pid != proc.pid
+        assert client.get(route).json() == [saved]
+        calls = wire["paths"].copy()
+        assert client.post(endpoint + "/code", headers={"X-Forge-Strata": KEY}, json=body).json() == saved
+        assert client.post(endpoint + "/recover", json=body).json() == saved
+        assert wire["paths"] == calls
+    assert len(wire["completions"]) == 1
+    assert (repo / TARGET).read_text() == "dirty local work must not be read\n"
+    assert not (repo / "unexpected-execution").exists()
 
 
 @pytest.mark.skipif(os.getenv("FORGE_STRATA_BROWSER") != "1", reason="requires npm ci and Chrome")
