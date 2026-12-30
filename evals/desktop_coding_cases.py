@@ -140,8 +140,11 @@ def classify(receipt: dict | None) -> str:
         return "not_run"
     result = receipt.get("verification_result") or {}
     runs = result.get("runs", [])
-    if any(run.get("status") == "no_tests" and run.get("exit_code") == 5 for run in runs):
-        return "no_tests"
+    if any(run.get("status") == "no_tests" and run.get("exit_code") == 5
+           and run.get("isolation_config_verified") is True and run.get("cleanup") == "removed"
+           and re.fullmatch(r"[0-9a-f]{64}", str(run.get("container_id")))
+           for run in runs):
+        return "no_tests" if receipt.get("status") == "blocked" else "blocked"
     if len(runs) != 2 or [r.get("phase") for r in runs] != ["baseline", "candidate"]:
         return "blocked"
     if any(r.get("isolation_config_verified") is not True or r.get("cleanup") != "removed"
@@ -173,6 +176,6 @@ def report_row(case: Case, receipt: dict | None, *, inference: str, elapsed_ms: 
     return {"schema_version": 1, "case_id": case.id, "case_sha256": case.digest,
             "corpus": "public_development", "inference": inference, "status": classify(receipt),
             "elapsed_ms": elapsed_ms,
-            "receipt_sha256": (hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()
+            "receipt_sha256": (hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
                                if receipt is not None else None),
             "real_model_acceptance_eligible": False}
