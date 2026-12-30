@@ -44,7 +44,7 @@ export default defineConfig({
           const rawPath = req.url.split('?')[0]
           const ambiguous = rawPath.includes('%') || rawPath.includes('\\') || rawPath.includes('//')
             || rawPath.split('/').some(part => part === '.' || part === '..')
-          if ((rawPath === '/api/inbox' || rawPath.startsWith('/api/inbox/') || ambiguous) && !isLocalControlTarget) {
+          if ((rawPath === '/api/inbox' || rawPath.startsWith('/api/inbox/') || rawPath === '/api/memory' || rawPath.startsWith('/api/memory/') || ambiguous) && !isLocalControlTarget) {
             res.writeHead(403).end()
             return
           }

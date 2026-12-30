@@ -483,6 +483,102 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "InboxEventOut": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "requested",
+              "approved",
+              "denied",
+              "revoked",
+              "claim_committed",
+              "completed",
+              "cancel_requested",
+              "interrupted_resolved"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "receipt_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "blocked",
+                  "review_ready"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Status"
+          },
+          "scope_digest": {
+            "title": "Scope Digest",
+            "type": "string"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "task_id",
+          "kind",
+          "occurred_at",
+          "scope_digest",
+          "receipt_status"
+        ],
+        "title": "InboxEventOut",
+        "type": "object"
+      },
+      "InboxEventPage": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/InboxEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "older_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Older Before"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "older_before"
+        ],
+        "title": "InboxEventPage",
+        "type": "object"
+      },
       "LeaseClaim": {
         "properties": {
           "lease_seconds": {
@@ -636,6 +732,162 @@
           }
         },
         "title": "LocalResult",
+        "type": "object"
+      },
+      "MemorySelection": {
+        "additionalProperties": false,
+        "properties": {
+          "preferences": {
+            "items": {
+              "$ref": "#/components/schemas/RecallReference"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Preferences",
+            "type": "array"
+          },
+          "project_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "preferences"
+        ],
+        "title": "MemorySelection",
+        "type": "object"
+      },
+      "PreferenceOut": {
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "key": {
+            "enum": [
+              "export_format",
+              "answer_length",
+              "code_style",
+              "language"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "const": "manual_owner_selection",
+            "default": "manual_owner_selection",
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "expired",
+              "forgotten"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "csv",
+                  "xlsx",
+                  "json",
+                  "markdown",
+                  "concise",
+                  "balanced",
+                  "detailed",
+                  "readable",
+                  "minimal",
+                  "english",
+                  "bengali",
+                  "hindi"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "revision",
+          "status",
+          "updated_at",
+          "expires_at"
+        ],
+        "title": "PreferenceOut",
+        "type": "object"
+      },
+      "PreferenceWrite": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "maximum": 2147483646.0,
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "maximum": 365.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days"
+          },
+          "value": {
+            "enum": [
+              "csv",
+              "xlsx",
+              "json",
+              "markdown",
+              "concise",
+              "balanced",
+              "detailed",
+              "readable",
+              "minimal",
+              "english",
+              "bengali",
+              "hindi"
+            ],
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "expected_revision"
+        ],
+        "title": "PreferenceWrite",
         "type": "object"
       },
       "PreflightOut": {
@@ -796,6 +1048,33 @@
         "title": "ProviderUpdate",
         "type": "object"
       },
+      "RecallReference": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "export_format",
+              "answer_length",
+              "code_style",
+              "language"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "revision"
+        ],
+        "title": "RecallReference",
+        "type": "object"
+      },
       "ReceiptOut": {
         "properties": {
           "checks": {
@@ -901,6 +1180,16 @@
               }
             ],
             "title": "Syntax Errors"
+          },
+          "verification_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationResultOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1355,6 +1644,12 @@
                       "type": "string"
                     },
                     {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
                       "type": "null"
                     }
                   ]
@@ -1396,6 +1691,16 @@
           "runner_sha256": {
             "title": "Runner Sha256",
             "type": "string"
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationScopeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1549,7 +1854,9 @@
               "repo_watch.check_head.v1",
               "sandbox.pytest_tests.v1",
               "sandbox.coding_goal.v1",
-              "review.strata_python.v1"
+              "review.strata_python.v1",
+              "review.strata_python_batch.v1",
+              "sandbox.verify_strata_batch.v1"
             ],
             "title": "Action",
             "type": "string"
@@ -1571,6 +1878,16 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemorySelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "model": {
             "anyOf": [
@@ -1602,6 +1919,18 @@
             ],
             "title": "Reasoning"
           },
+          "source_review_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Review Id"
+          },
           "target": {
             "anyOf": [
               {
@@ -1614,6 +1943,22 @@
               }
             ],
             "title": "Target"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targets"
           }
         },
         "required": [
@@ -1811,6 +2156,301 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerificationManifestOut": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "baseline_sha256": {
+            "title": "Baseline Sha256",
+            "type": "string"
+          },
+          "candidate_bytes": {
+            "title": "Candidate Bytes",
+            "type": "integer"
+          },
+          "candidate_sha256": {
+            "title": "Candidate Sha256",
+            "type": "string"
+          },
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "contract_sha256": {
+            "title": "Contract Sha256",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "review_approval_digest": {
+            "title": "Review Approval Digest",
+            "type": "string"
+          },
+          "review_candidate_sha256": {
+            "title": "Review Candidate Sha256",
+            "type": "string"
+          },
+          "review_patch_sha256": {
+            "title": "Review Patch Sha256",
+            "type": "string"
+          },
+          "review_receipt_sha256": {
+            "title": "Review Receipt Sha256",
+            "type": "string"
+          },
+          "review_task_id": {
+            "format": "uuid",
+            "title": "Review Task Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "tests_sha256": {
+            "title": "Tests Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "contract_sha256",
+          "review_task_id",
+          "session_id",
+          "project_id",
+          "commit",
+          "review_approval_digest",
+          "review_receipt_sha256",
+          "review_candidate_sha256",
+          "review_patch_sha256",
+          "baseline_sha256",
+          "candidate_sha256",
+          "candidate_bytes",
+          "targets",
+          "tests_sha256",
+          "limits"
+        ],
+        "title": "VerificationManifestOut",
+        "type": "object"
+      },
+      "VerificationResultOut": {
+        "properties": {
+          "applied": {
+            "const": false,
+            "title": "Applied",
+            "type": "boolean"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "enum": [
+                  "failure_to_pass",
+                  "regression",
+                  "both_passed",
+                  "both_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationRunOut"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "scope_digest": {
+            "title": "Scope Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_digest",
+          "runs",
+          "applied"
+        ],
+        "title": "VerificationResultOut",
+        "type": "object"
+      },
+      "VerificationRunOut": {
+        "properties": {
+          "archive_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Sha256"
+          },
+          "cleanup": {
+            "enum": [
+              "removed",
+              "unconfirmed",
+              "not_attempted"
+            ],
+            "title": "Cleanup",
+            "type": "string"
+          },
+          "container_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Id"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "isolation_config_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isolation Config Verified"
+          },
+          "phase": {
+            "enum": [
+              "baseline",
+              "candidate"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "blocked",
+              "timeout",
+              "no_tests",
+              "test_error",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "status",
+          "reason",
+          "exit_code",
+          "container_id",
+          "cleanup"
+        ],
+        "title": "VerificationRunOut",
+        "type": "object"
+      },
+      "VerificationScopeOut": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "baseline_bytes": {
+            "title": "Baseline Bytes",
+            "type": "integer"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "image_id": {
+            "title": "Image Id",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/VerificationManifestOut"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "runner_sha256": {
+            "title": "Runner Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "run_id",
+          "expires_at",
+          "manifest",
+          "baseline_bytes",
+          "image_id",
+          "command",
+          "runner_sha256",
+          "limits"
+        ],
+        "title": "VerificationScopeOut",
         "type": "object"
       }
     },
@@ -2374,6 +3014,83 @@
           }
         ],
         "summary": "Create Session",
+        "tags": [
+          "task inbox"
+        ]
+      }
+    },
+    "/inbox/sessions/{session_id}/events": {
+      "get": {
+        "operationId": "events_inbox_sessions__session_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxEventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Events",
         "tags": [
           "task inbox"
         ]
@@ -2960,6 +3677,200 @@
         "summary": "Run",
         "tags": [
           "task inbox"
+        ]
+      }
+    },
+    "/memory/projects/{project_id}": {
+      "get": {
+        "operationId": "read_endpoint_memory_projects__project_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PreferenceOut"
+                  },
+                  "title": "Response Read Endpoint Memory Projects  Project Id  Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Endpoint",
+        "tags": [
+          "private structured memory"
+        ]
+      }
+    },
+    "/memory/projects/{project_id}/{key}": {
+      "delete": {
+        "operationId": "forget_endpoint_memory_projects__project_id___key__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "enum": [
+                "export_format",
+                "answer_length",
+                "code_style",
+                "language"
+              ],
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "required": true,
+            "schema": {
+              "maximum": 2147483646,
+              "minimum": 1,
+              "title": "Expected Revision",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Forget Endpoint",
+        "tags": [
+          "private structured memory"
+        ]
+      },
+      "put": {
+        "operationId": "write_endpoint_memory_projects__project_id___key__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "enum": [
+                "export_format",
+                "answer_length",
+                "code_style",
+                "language"
+              ],
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Write Endpoint",
+        "tags": [
+          "private structured memory"
         ]
       }
     },

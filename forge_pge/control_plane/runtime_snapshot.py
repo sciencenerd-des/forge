@@ -9,11 +9,20 @@ from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 
 from forge_pge import forge_config
-from forge_pge.app.database import SessionLocal
-from forge_pge.app.models import ForgeFileChange, ForgeGoal, ForgeProject, ForgeTask, ForgeTestRun
 from forge_pge.pge_launcher import load_run_state, process_is_alive
 
 GATEWAY_PROCESS_MARKER = os.getenv("FORGE_GATEWAY_PROCESS_MARKER", "forge gateway run")
+
+# Monkeypatch hook for unit tests; lazily resolved from forge_pge.app.database otherwise.
+SessionLocal: Any = None
+
+
+def _session_local() -> Any:
+    if SessionLocal is not None:
+        return SessionLocal
+    from forge_pge.app.database import SessionLocal as AppSessionLocal
+
+    return AppSessionLocal
 
 
 def get_config_snapshot() -> dict[str, Any]:
@@ -60,8 +69,10 @@ def list_project_snapshots() -> list[dict[str, Any]]:
 
 def _list_project_snapshots() -> list[dict[str, Any]]:
     """Projects with their newest goal and task progress — for the Projects view."""
+    from forge_pge.app.models import ForgeGoal, ForgeProject, ForgeTask
+
     out: list[dict[str, Any]] = []
-    with SessionLocal() as db:
+    with _session_local()() as db:
         project_rows = db.query(ForgeProject).order_by(ForgeProject.created_at.desc()).all()
         if not project_rows:
             return out
@@ -122,7 +133,15 @@ def _list_runtime_snapshots() -> list[dict[str, Any]]:
     if not manifests:
         return snapshots
     try:
-        with SessionLocal() as db:
+        from forge_pge.app.models import (
+            ForgeFileChange,
+            ForgeGoal,
+            ForgeProject,
+            ForgeTask,
+            ForgeTestRun,
+        )
+
+        with _session_local()() as db:
             project_ids = list(manifests.keys())
             projects = {row.id: row for row in db.query(ForgeProject).filter(ForgeProject.id.in_(project_ids)).all()}
             pinned_goal_ids = [m["goal_id"] for m in manifests.values() if m.get("goal_id")]

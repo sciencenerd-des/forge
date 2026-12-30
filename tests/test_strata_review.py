@@ -1,6 +1,7 @@
 """Synthetic wire contract for Strata, using the documented same-chat count dialect."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -376,6 +377,11 @@ def test_strata_review_cancel_prevents_patch_publication(review_project, wire):
         wire["release"].set()
         assert run.result(6).json() == stopped.json()
     assert len(wire["completions"]) == 1
+    events = client.get(route.rsplit("/tasks/", 1)[0] + "/events", headers=HEADERS).json()["events"]
+    assert [e["kind"] for e in events] == [
+        "cancel_requested", "claim_committed", "approved", "requested",
+    ]
+    assert events[0]["receipt_status"] == "blocked"
 
 
 def _until(predicate, timeout=20):
@@ -409,8 +415,31 @@ def restart_workspace(tmp_path):
     return state, config, repo
 
 
+# This child code runs against the installed wheel, not the source tree.
+# It verifies the matching revision before importing the control plane.
+_CLOCKED_DESKTOP = """
+import os, sys
+from datetime import datetime
+from pathlib import Path
+from forge_pge.control_plane import desktop
+desktop.require_pair(os.environ["FORGE_DESKTOP_EXPECTED_REVISION"], 1)
+os.environ["FORGE_CONTROL_DESKTOP_ONLY"] = "1"
+from forge_pge.control_plane import api, inbox
+clock = datetime.fromisoformat(sys.argv[1])
+poll = Path(sys.argv[2])
+original_due, original_set = api.run_due_once, api.set_schedule
+inbox.now = lambda: clock.isoformat(timespec="microseconds")
+api.set_schedule = lambda project, local, zone: original_set(project, local, zone, now=clock)
+def run_due():
+    original_due(clock)
+    poll.touch()
+api.run_due_once = run_due
+desktop.main()
+"""
+
+
 @contextmanager
-def _sidecar(workspace):
+def _sidecar(workspace, *, python=sys.executable, revision=None, clock=None, poll_marker=None):
     state, config, _ = workspace
     # A different readiness file and bearer for each actual process.
     # The SQLite database remains the same; no user data is involved.
@@ -418,8 +447,17 @@ def _sidecar(workspace):
     marker = state.parent / (token[:12] + ".ready.json")
     env = {**os.environ, "FORGE_HOME": str(state), "FORGE_CONTROL_TOKEN": token,
            "FORGE_DESKTOP_CONFIG": str(config), "FORGE_DESKTOP_READY": str(marker)}
-    proc = subprocess.Popen([sys.executable, "-I", "-B", "-m", "forge_pge.control_plane.desktop"],
-                            env=env, cwd=state, stdin=subprocess.PIPE)
+    command = [python, "-I", "-B", "-m", "forge_pge.control_plane.desktop"]
+    if revision is not None:
+        env["FORGE_DESKTOP_EXPECTED_REVISION"] = revision
+    if clock is not None:
+        # Test-only time injection into the actual installed runtime. Never
+        # ship a clock override or alter the scheduler/claim deadlines.
+        assert revision and poll_marker is not None
+        env.update(FORGE_CONTROL_DATABASE_URL="sqlite:///./control.db",
+                   DATABASE_URL="sqlite:///./control.db")
+        command = [python, "-I", "-B", "-c", _CLOCKED_DESKTOP, clock, str(poll_marker)]
+    proc = subprocess.Popen(command, env=env, cwd=state, stdin=subprocess.PIPE)
     try:
         def read_ready():
             assert proc.poll() is None, "Disposable sidecar exited before readiness"
@@ -554,6 +592,149 @@ def test_strata_sidecar_lost_response_preserves_exact_committed_receipt(restart_
         assert client.post(endpoint + "/recover", json=body).json() == saved
         assert wire["paths"] == calls
     assert len(wire["completions"]) == 1
+    assert (repo / TARGET).read_text() == "dirty local work must not be read\n"
+    assert not (repo / "unexpected-execution").exists()
+
+
+PREVIOUS_REVISION = "635843dd9b5a4515718f1644765dd55109773241"
+
+
+@pytest.mark.skipif(not os.getenv("FORGE_UPGRADE_PREVIOUS_PYTHON"),
+                    reason="requires a separately installed pinned previous desktop wheel")
+def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wire):
+    """Rehearse additive schema upgrade and rollback with the previous wheel."""
+    state, _, repo = restart_workspace
+    previous = os.environ["FORGE_UPGRADE_PREVIOUS_PYTHON"]
+    candidate = os.environ["FORGE_DESKTOP_BUILD_REVISION"]
+    assert candidate != PREVIOUS_REVISION
+    first = "2026-12-29T03:30:00+00:00"  # 09:00 Asia/Kolkata
+    reopened = "2027-01-05T04:05:00+00:00"  # 09:35, seven days later
+    db_path = state / "control.db"
+    schedule_path = "/repo-watch/projects/fixture/schedule"
+    watch_path = "/repo-watch/receipts"
+    old_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    old_poll = state.parent / "old.poll"
+    with _sidecar(restart_workspace, python=previous, revision=PREVIOUS_REVISION,
+                  clock=first, poll_marker=old_poll) as (proc, client, port, headers):
+        profile = client.get("/runtime/config").json()["runtime_profile"]
+        assert profile["revision"] == PREVIOUS_REVISION and profile["kind"] == "desktop-only"
+        plan = client.put(schedule_path, json={"local_time": "09:00", "zone": "Asia/Kolkata"})
+        assert plan.is_success, plan.text
+        old_schedule = plan.json()
+        old_watch = _until(lambda: client.get(watch_path).json(), timeout=25)
+        assert len(old_watch) == 1
+        assert old_watch[0]["scheduled_for"] == first and old_watch[0]["commit"] == old_commit
+        assert old_watch[0]["status"] == "passed" and not old_watch[0]["deferred"]
+
+        done_route, done_endpoint, done_body, _ = _new_restart_task(client, wire)
+        done = client.post(done_endpoint + "/code", headers={"X-Forge-Strata": KEY}, json=done_body)
+        assert done.is_success, done.text
+        saved = done.json()
+        _receipt(saved["receipt"])
+
+        wire["entered"].clear()
+        wire.update(mode="pause", pause_seconds=30)
+        claim_route, claim_endpoint, claim_body, _ = _new_restart_task(client, wire)
+        with _unread_request(port, headers, claim_endpoint, claim_body):
+            assert wire["entered"].wait(10)
+            claimed = client.get(claim_route).json()[0]
+            assert claimed["state"] == "checking" and claimed["receipt"] is None
+            assert claimed["claimed_at"] and claimed["recover_after"] and not claimed["recoverable"]
+            proc.kill()
+            proc.wait(timeout=5)
+    wire["release"].set()
+    assert len(wire["completions"]) == 2
+    calls = wire["paths"].copy()
+
+    # Snapshot only after stopping the old sidecar; SQLite backup handles
+    # transaction journals safely. Never point a candidate at the original.
+    original = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    copied = state.parent / "candidate state"
+    copied.mkdir()
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as source, \
+            closing(sqlite3.connect(copied / "control.db")) as target:
+        source.backup(target)
+        assert target.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        old_schema = target.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall()
+    candidate_workspace = (copied, restart_workspace[1], repo)
+
+    # A new local commit during the offline interval; the pinned review
+    # target and its dirty working copy must remain untouched.
+    (repo / "offline.txt").write_text("synthetic change while Forge was closed\n")
+    subprocess.run(["git", "add", "offline.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "offline fixture"], cwd=repo, check=True)
+    new_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    assert new_commit != old_commit
+
+    expected_claim = {**claimed, "recoverable": True}
+    def assert_history(client):
+        assert client.get(done_route).json() == [saved]
+        assert client.get(claim_route).json() == [expected_claim]
+        assert client.get("/repo-watch/schedules").json() == [old_schedule]
+
+    poll = state.parent / "candidate.poll"
+    with _sidecar(candidate_workspace, revision=candidate, clock=reopened,
+                  poll_marker=poll) as (current, client, _, _):
+        assert client.get("/runtime/config").json()["runtime_profile"]["revision"] == candidate
+        assert_history(client)
+        _until(poll.is_file)
+        receipts = client.get(watch_path).json()
+        assert len(receipts) == 2
+        latest = next(row for row in receipts if row["id"] != old_watch[0]["id"])
+        assert old_watch[0] in receipts
+        assert latest["scheduled_for"] == "2027-01-05T03:30:00+00:00"
+        assert latest["deferred"] and latest["commit"] == new_commit and latest["status"] == "passed"
+        assert client.post(done_endpoint + "/code", headers={"X-Forge-Strata": KEY},
+                           json=done_body).json() == saved
+        assert client.post(claim_endpoint + "/code", headers={"X-Forge-Strata": KEY},
+                           json=claim_body).json() == expected_claim
+        assert wire["paths"] == calls
+
+    second_poll = state.parent / "candidate-restart.poll"
+    with _sidecar(candidate_workspace, revision=candidate, clock=reopened,
+                  poll_marker=second_poll) as (new, client, _, _):
+        assert new.pid != current.pid
+        _until(second_poll.is_file)
+        assert_history(client)
+        assert client.get(watch_path).json() == receipts
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == original
+    with closing(sqlite3.connect(copied / "control.db")) as check:
+        assert check.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        new_schema = set(check.execute("SELECT type,name,sql FROM sqlite_master").fetchall())
+        old_entries = set(old_schema)
+        # The integrated journal, candidate retention and preferences are
+        # intentionally additive. Existing SQL definitions and rows must
+        # remain intact; no historical events/preferences are fabricated.
+        assert old_entries <= new_schema
+        assert {(kind, name) for kind, name, _ in new_schema - old_entries} == {
+            ("table", "desktop_project_preferences"),
+            ("table", "inbox_events"),
+            ("table", "inbox_private_candidates"),
+            ("index", "ix_inbox_private_candidates_expires_at"),
+            ("index", "sqlite_autoindex_desktop_project_preferences_1"),
+            ("index", "sqlite_autoindex_inbox_events_1"),
+            ("index", "sqlite_autoindex_inbox_events_2"),
+            ("index", "sqlite_autoindex_inbox_private_candidates_1"),
+        }
+        assert check.execute("SELECT count(*) FROM inbox_events").fetchone() == (0,)
+        assert check.execute("SELECT count(*) FROM inbox_private_candidates").fetchone() == (0,)
+        assert check.execute("SELECT count(*) FROM desktop_project_preferences").fetchone() == (0,)
+
+    # Rollback opens the untouched original with the previous wheel, not
+    # the candidate's copy. At the original clock no extra slot is due.
+    rollback_poll = state.parent / "rollback.poll"
+    with _sidecar(restart_workspace, python=previous, revision=PREVIOUS_REVISION,
+                  clock=first, poll_marker=rollback_poll) as (_, client, _, _):
+        _until(rollback_poll.is_file)
+        assert client.get(done_route).json() == [saved]
+        assert client.get(claim_route).json() == [claimed]
+        assert client.get(watch_path).json() == old_watch
+        assert client.get("/repo-watch/schedules").json() == [old_schedule]
+    assert wire["paths"] == calls
+    # Previous builds bootstrap legacy tables on import; rollback concerns
+    # reopening the pristine original and preserving its operational rows,
+    # not promising the old runtime will never write its own database.
     assert (repo / TARGET).read_text() == "dirty local work must not be read\n"
     assert not (repo / "unexpected-execution").exists()
 

@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+assert.match(process.env.FORGE_CONTROL_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
+assert.equal(process.env.FORGE_CONTROL_TOKEN, 'fixture-inbox-token')
+const phase = process.env.FORGE_RECALL_PHASE
+assert(['prepare', 'reopen'].includes(phase))
+const vite = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+await vite.listen()
+const origin = vite.resolvedUrls.local[0]
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome' })
+try {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 } })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort())
+  const button = (name, root = page) => root.getByRole('button', { name, exact: true })
+  const latest = () => page.getByRole('article', { name: 'Strata batch review', exact: true }).first()
+  const fillBatch = async () => {
+    await page.getByRole('radio', { name: /Strata batch review/ }).check()
+    await page.getByLabel('Strata loopback endpoint').fill(process.env.STRATA_FIXTURE_URL)
+    await page.getByLabel('Loaded Strata model ID').fill('fixture-batch')
+    await page.getByLabel('Editable Python files (one per line)').fill('format.py\ncalc.py')
+  }
+  const optIn = () => page.getByLabel('Use project preferences (optional)', { exact: true })
+  const pick = () => page.getByRole('region', {name: 'Select project preferences'})
+  const preview = (card = latest()) => card.getByRole('region', {name: 'Approved memory context'})
+  const approveAndRun = async () => {
+    const card = latest()
+    await button('Approve Strata batch review', card).click()
+    await card.getByLabel('Strata key for this run').fill('synthetic-batch-strata-only')
+    await button('Check coding readiness', card).click()
+    await card.getByText(/Readiness checked/).waitFor()
+    await button('Run approved review', card).click()
+    await card.getByText('Review patch · calc.py, format.py').waitFor()
+  }
+  if (phase === 'prepare') {
+    await page.goto(origin)
+    await page.getByLabel('Goal title').fill('Coordinate two files')
+    await fillBatch()
+    const project = page.getByLabel('Project', { exact: true })
+    await project.locator('option[value="fixture"]').waitFor({state:'attached'})
+    await project.selectOption('fixture')
+    assert(!(await optIn().isChecked()))
+    await optIn().check()
+    await pick().getByLabel(/Export format: xlsx/).check()
+    assert(!(await pick().getByLabel(/Language: bengali/).isChecked()))
+    await project.selectOption('other')
+    assert(!(await optIn().isChecked()))
+    await optIn().check()
+    await pick().getByLabel(/Export format: json/).waitFor()
+    assert.equal(await pick().getByText('xlsx', {exact:true}).count(), 0)
+    await project.selectOption('fixture')
+    assert(!(await optIn().isChecked()))
+    await optIn().check()
+    assert(await button('Review scope').isDisabled())
+    await pick().getByLabel(/Export format: xlsx/).check()
+    await button('Review scope').click()
+    await preview().getByText('xlsx', {exact:true}).waitFor()
+    assert.equal(await preview().getByText('bengali', {exact:true}).count(), 0)
+    await preview().getByText(/Manually selected · revision 1/).waitFor()
+    assert(await button('Approve Strata batch review', latest()).isEnabled())
+    writeFileSync(process.env.FORGE_RECALL_HASH, new URL(page.url()).hash)
+    // Separate Settings view forgets the exact version before it is approved.
+    const settings = await browser.newPage()
+    await settings.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort())
+    await settings.goto(origin + '#settings/memory')
+    const selector = settings.getByLabel('Memory project')
+    await selector.locator('option[value="fixture"]').waitFor({state:'attached'})
+    await selector.selectOption('fixture')
+    const article = settings.getByRole('article', {name:'Export format', exact:true})
+    await article.getByText('Saved: xlsx', {exact:true}).waitFor()
+    await button('Forget preference', article).click()
+    await button('Confirm forget', article).click()
+    await article.getByText('Forgotten', {exact:true}).waitFor()
+    await preview().getByText(/Selected memory changed, expired/).waitFor()
+    assert(await button('Approve Strata batch review', latest()).isDisabled())
+    await settings.close()
+  } else {
+    await page.goto(origin + readFileSync(process.env.FORGE_RECALL_HASH, 'utf8'))
+    await preview().getByText(/Selected memory changed, expired/).waitFor()
+    assert(await button('Approve Strata batch review', latest()).isDisabled())
+    assert.equal(await preview().getByText('xlsx', {exact:true}).count(), 0)
+    // A new value has been explicitly saved by the fixture between server lifetimes.
+    // An unselected review must nevertheless send no preference data.
+    await fillBatch()
+    assert(!(await optIn().isChecked()))
+    await button('Review scope').click()
+    await page.getByRole('article', {name:'Strata batch review', exact:true}).nth(1).waitFor()
+    assert.equal(await latest().getByRole('region', {name:'Approved memory context'}).count(), 0)
+    await approveAndRun()
+    await optIn().check()
+    await pick().getByLabel(/Export format: csv/).check()
+    await button('Review scope').click()
+    await preview().getByText('csv', {exact:true}).waitFor()
+    await preview().getByText(/Manually selected · revision 3/).waitFor()
+    assert.equal(await preview().getByText('bengali', {exact:true}).count(), 0)
+    await approveAndRun()
+    await page.reload()
+    await latest().getByText('Review patch · calc.py, format.py').waitFor()
+    await preview().getByText(/Only reference history is retained/).waitFor()
+    assert.equal(await preview().getByText('csv', {exact:true}).count(), 0)
+  }
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  assert.deepEqual(errors, [])
+  console.log('PASS memory selection browser ' + phase)
+} finally {
+  await browser.close()
+  await vite.close()
+}

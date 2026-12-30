@@ -38,7 +38,7 @@ try {
   const foreign = { method: 'POST', headers: { Origin: 'http://example.invalid',
     'Content-Type': 'application/json' }, body: '{}' }
   for (const path of ['/api/inbox/sessions', '/api/%69nbox/sessions',
-    '/api/inbox%2Fsessions', '/api/runtime/runs/start']) {
+    '/api/inbox%2Fsessions', '/api/runtime/runs/start', '/api/memory/projects/fixture/export_format', '/api/%6demory/projects/fixture']) {
     assert.equal((await fetch(origin + path, foreign)).status, 403, path)
   }
   assert.equal(forwarded, 0, 'foreign requests must not reach bearer-injected target')
@@ -66,10 +66,47 @@ try {
   assert.equal((await fetch(origin + path + '/code', {
     ...launch, headers: { ...launch.headers, ...strata.headers },
   })).status, 403)
-  assert.equal(forwarded, 5)
-  console.log('PASS Vite proxy local/same-origin gate and encoded-path aliases')
+  assert.equal((await fetch(origin + '/api/memory/projects/fixture')).status, 200)
+  assert.equal((await fetch(origin + '/api/memory/projects/fixture/export_format', {
+    method: 'PUT', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}',
+  })).status, 200)
+  assert.equal((await fetch(origin + '/api/memory/projects/fixture/export_format?expected_revision=1', {
+    method: 'DELETE', headers: { Origin: origin },
+  })).status, 200)
+  assert.equal((await fetch(origin + '/api/memory/projects/fixture/export_format', {
+    method: 'DELETE', headers: { Origin: 'https://example.invalid' },
+  })).status, 403)
+  assert.equal(forwarded, 8)
+  // A noncanonical control target remains blocked even though the original
+  // web request is same-origin. The fixture target is still loopback, so
+  // this regression cannot send a credential outside the test machine.
+  child.kill('SIGTERM')
+  await once(child, 'exit')
+  const noncanonical = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1',
+    '--port', String(webPort), '--strictPort'], {
+    env: { ...process.env, FORGE_CONTROL_URL: 'http://127.0.0.1:' + fixturePort + '/noncanonical', FORGE_CONTROL_TOKEN: token },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  })
+  try {
+    let listening = false
+    for (let count = 0; count < 100; count++) {
+      try { listening = (await fetch(origin + '/')).ok } catch { /* startup */ }
+      if (listening) break
+      await delay(100)
+    }
+    assert(listening)
+    assert.equal((await fetch(origin + '/api/memory/projects/fixture')).status, 403)
+    assert.equal((await fetch(origin + '/api/%6demory/projects/fixture')).status, 403)
+    assert.equal(forwarded, 8)
+  } finally {
+    if (noncanonical.exitCode === null && noncanonical.signalCode === null) {
+      noncanonical.kill('SIGTERM')
+      await once(noncanonical, 'exit')
+    }
+  }
+  console.log('PASS Vite proxy local/same-origin memory gate and encoded-path aliases')
 } finally {
-  if (child.exitCode === null) {
+  if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGTERM')
     await once(child, 'exit')
   }

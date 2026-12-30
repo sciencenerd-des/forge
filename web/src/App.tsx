@@ -20,6 +20,7 @@ import { Alert } from './ui'
 import Goals from './pages/TaskInbox'
 import RepoWatch from './pages/RepoWatch'
 import Settings from './pages/Settings'
+import ProjectMemory from './pages/ProjectMemory'
 import { Approvals, Projects, Runs, Config } from './pages/Operations'
 import './App.css'
 
@@ -244,18 +245,16 @@ export default function App() {
               disabled={offline || !!projects.error}
             />
           )}
-          {page.id === 'settings' && desktop && <Config system={system} config={config} />}
-          {page.id === 'settings' && !desktop && (
+          {page.id === 'settings' && (
             <>
               <div className="tabs">
-                <a href="#settings" aria-current={detail !== 'config'}>
-                  Providers
-                </a>
-                <a href="#settings/config" aria-current={detail === 'config'}>
-                  Runtime config
-                </a>
+                {!desktop && <a href="#settings" aria-current={!detail}>Providers</a>}
+                <a href="#settings/config" aria-current={detail === 'config' || (desktop && !detail)}>Runtime config</a>
+                <a href="#settings/memory" aria-current={detail === 'memory'}>Project memory</a>
               </div>
-              {detail === 'config' ? (
+              {detail === 'memory' ? (
+                <ProjectMemory projects={projects.data ?? []} disabled={offline || !!projects.error} />
+              ) : detail === 'config' || desktop ? (
                 <Config system={system} config={config} />
               ) : (
                 <Settings disabled={offline} />

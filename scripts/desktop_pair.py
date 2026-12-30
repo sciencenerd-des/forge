@@ -5,17 +5,15 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import re
 from pathlib import Path
 from zipfile import ZipFile
 
 APP = "Forge-macOS-ARM64.app.zip"
 MANIFEST = "Forge-desktop-pair.json"
 BUILD_ENTRY = "forge_pge/_desktop_build.json"
-MAX_IDENTITY_BYTES = 1024
 
 
-def _protocol() -> int:
+def _contract():
     contract = Path(__file__).resolve().parents[1] / "forge_pge" / "control_plane" / "desktop_contract.py"
     spec = importlib.util.spec_from_file_location("_desktop_contract", contract)
     if spec is None or spec.loader is None:
@@ -25,7 +23,7 @@ def _protocol() -> int:
     protocol = module.PROTOCOL
     if type(protocol) is not int:
         raise RuntimeError("Invalid desktop protocol constant.")
-    return protocol
+    return module
 
 
 def _regular_file(path: Path, label: str) -> Path:
@@ -45,25 +43,18 @@ def paired_manifest(directory: Path) -> dict:
         raise ValueError("Expected exactly one desktop runtime wheel.")
     wheel = _regular_file(wheels[0], "desktop runtime wheel")
     app = _regular_file(directory / APP, "desktop app archive")
-    expected_protocol = _protocol()
+    contract = _contract()
+    max_identity_bytes = contract.MAX_IDENTITY_BYTES
     with ZipFile(wheel) as archive:
         entries = [info for info in archive.infolist() if info.filename == BUILD_ENTRY]
         if len(entries) != 1:
             raise ValueError("Expected exactly one desktop build identity entry in wheel.")
-        if entries[0].file_size > MAX_IDENTITY_BYTES:
+        if entries[0].file_size > max_identity_bytes:
             raise ValueError("Desktop build identity exceeds size limit.")
         with archive.open(entries[0]) as stream:
-            raw = stream.read(MAX_IDENTITY_BYTES + 1)
-        if len(raw) > MAX_IDENTITY_BYTES:
-            raise ValueError("Desktop build identity exceeds size limit.")
-        identity = json.loads(raw)
-    if not isinstance(identity, dict) or set(identity) != {"revision", "protocol"}:
-        raise ValueError("Invalid wheel build identity shape.")
+            raw = stream.read(max_identity_bytes + 1)
+        identity = contract.parse_build_identity(raw)
     revision, protocol = identity["revision"], identity["protocol"]
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("Invalid wheel build revision.")
-    if type(protocol) is not int or protocol != expected_protocol:
-        raise ValueError("Unsupported desktop protocol.")
     return {
         "schema": 1, "revision": revision, "protocol": protocol, "profile": "desktop-only",
         "app": {"filename": APP, "sha256": sha(app)},

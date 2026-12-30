@@ -42,6 +42,8 @@ def test_runtime_routes_require_control_token(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_CONTROL_TOKEN", "test-control-token")
     from forge_pge.control_plane.api import app
     monkeypatch.setattr("forge_pge.control_plane.api.create_schema", lambda: None)
+    # These route tests deliberately have no control-plane schema.
+    monkeypatch.setattr("forge_pge.control_plane.api.maintain_private_candidates", lambda: None)
 
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
