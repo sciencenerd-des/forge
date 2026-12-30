@@ -698,6 +698,9 @@ def _verification_scope_matches(row, scope):
         return (value["action"] == VERIFY_ACTION and value["run_id"] == row.id
                 and value["expires_at"] == row.expires_at and manifest["session_id"] == row.session_id
                 and manifest["project_id"] == row.project_id and manifest["review_task_id"] != row.id
+                and manifest["contract_sha256"] == verifier.CONTRACT
+                and value["runner_sha256"] == test_runner.RUNNER_SHA
+                and value["limits"] == test_runner.LIMITS
                 and _verification_wrapper(value) == scope)
     except (KeyError, TypeError):
         return False
@@ -982,25 +985,29 @@ def execute_sandbox_claim(db: Session, row: InboxTask, stamp: str, key: str | No
             checkpoint()
         elif verification:
             checkpoint()
-            if checkout_for(project) != checkout:
-                raise review.ReviewBlocked("Registered checkout changed")
-            inner = scope["verification"]
-            with SessionLocal() as reader:
-                evidence, source_expires = _verification_evidence(
-                    reader, inner["manifest"]["review_task_id"], sid, project, checkout)
-                if source_expires < inner["expires_at"]:
-                    raise review.ReviewBlocked("Retained review expiry changed")
-            report = test_runner.run(inner, review.digest(inner), evidence,
-                                     claim_deadline=deadline, checkpoint=checkpoint)
-            checkpoint()
-            details = VerificationResultOut.model_validate(report).model_dump(exclude_unset=True)
-            # Tests never publish source bytes; project code's output is suppressed.
-            result = {"status": report["status"], "reason": report["reason"], "commit": scope["commit"],
-                      "sandbox": scope, "checks": [
-                          {"name": item["phase"], "exit_code": item["exit_code"]}
-                          for item in details["runs"] if item["exit_code"] is not None
-                      ], "verification_result": details}
-            ReceiptOut.model_validate({"id": task_id, "project_id": project, "created_at": now(), **result})
+            try:
+                if checkout_for(project) != checkout:
+                    raise review.ReviewBlocked("Registered checkout changed")
+                inner = scope["verification"]
+                with SessionLocal() as reader:
+                    evidence, source_expires = _verification_evidence(
+                        reader, inner["manifest"]["review_task_id"], sid, project, checkout)
+                    if source_expires < inner["expires_at"]:
+                        raise review.ReviewBlocked("Retained review expiry changed")
+            except review.ReviewBlocked as exc:
+                result = blocked(scope, str(exc), "not_attempted")
+            else:
+                report = test_runner.run(inner, review.digest(inner), evidence,
+                                         claim_deadline=deadline, checkpoint=checkpoint)
+                checkpoint()
+                details = VerificationResultOut.model_validate(report).model_dump(exclude_unset=True)
+                # Tests never publish source bytes; project code's output is suppressed.
+                result = {"status": report["status"], "reason": report["reason"], "commit": scope["commit"],
+                          "sandbox": scope, "checks": [
+                              {"name": item["phase"], "exit_code": item["exit_code"]}
+                              for item in details["runs"] if item["exit_code"] is not None
+                          ], "verification_result": details}
+                ReceiptOut.model_validate({"id": task_id, "project_id": project, "created_at": now(), **result})
         else:
             result = run_pinned(checkout, scope, task_id, deadline)
     except coding.Stopped:
