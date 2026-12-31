@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { desktop } from './lib/desktop'
 import DesktopRuntime from './pages/DesktopRuntime'
 import {
@@ -67,6 +67,18 @@ export default function App() {
   const partial = goals.data?.some((g) => g.unavailable)
   const health = system.error ? 'offline' : (system.data?.control_plane.status ?? 'connecting')
   const offline = !!system.error
+  // The native host can become ready between the initial reads and
+  // the slower 15–30s polls. On recovery, retry reads, never actions.
+  const wasOffline = useRef(false)
+  const refreshAfterRecovery = useEffectEvent(() => {
+    for (const feed of [projects, config, runs, approvals, goals]) {
+      void feed.refresh()
+    }
+  })
+  useEffect(() => {
+    if (wasOffline.current && health === 'running') refreshAfterRecovery()
+    if (offline || health === 'running') wasOffline.current = offline
+  }, [offline, health])
   const stale = offline || !!goals.error || !goals.data
   const showApprovalCount = !stale && !partial && !approvals.error && count > 0
   const current = goals.data?.find((g) => g.id === detail)
