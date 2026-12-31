@@ -386,13 +386,9 @@ mod tests {
     fn startup_timeout_after_one_credential_free_pair_probe() {
         let root = std::env::temp_dir().join(format!("forge-timeout-{}", random_hex(12)));
         fs::create_dir(&root).unwrap();
-        let interpreter = root.join("stalling-fixture");
-        fs::write(
-            &interpreter,
-            "#!/bin/sh\nif [ \"$3\" = -c ]; then\n  [ -z \"${FORGE_CONTROL_TOKEN:-}\" ] || exit 88\n  printf 'probe\\n' >> pair-probes\n  exit 0\nfi\n[ -n \"${FORGE_CONTROL_TOKEN:-}\" ] || exit 89\ntouch launched\nread -r unused\n",
-        )
-        .unwrap();
-        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        // No test thread writes the executable while another launches a child.
+        let interpreter = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/stalling-fixture.sh");
         let mut runtime = Runtime::new(root.clone());
         fs::write(
             runtime.config_path(),
@@ -401,7 +397,10 @@ mod tests {
         .unwrap();
 
         let failure = runtime.start_child(Duration::from_millis(750)).unwrap_err();
-        assert!(failure.starts_with("The protected runtime did not become ready in time."));
+        assert!(
+            failure.starts_with("The protected runtime did not become ready in time."),
+            "Unexpected sanitized startup failure: {failure}"
+        );
         assert!(!failure.contains("import check"));
         assert_eq!(
             fs::read_to_string(root.join("state/pair-probes")).unwrap(),
@@ -418,13 +417,9 @@ mod tests {
     fn mismatched_pair_is_rejected_before_launching_the_service() {
         let root = std::env::temp_dir().join(format!("forge-mismatch-{}", random_hex(12)));
         fs::create_dir(&root).unwrap();
-        let interpreter = root.join("mismatched-fixture");
-        fs::write(
-            &interpreter,
-            "#!/bin/sh\nif [ \"$3\" = -c ]; then exit 42; fi\ntouch unexpected-launch\n",
-        )
-        .unwrap();
-        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        // No test thread writes the executable while another launches a child.
+        let interpreter = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/mismatched-fixture.sh");
         let mut runtime = Runtime::new(root.clone());
         fs::write(
             runtime.config_path(),
