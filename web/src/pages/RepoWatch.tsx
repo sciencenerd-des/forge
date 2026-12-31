@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CalendarClock, GitBranch } from 'lucide-react'
 import type { ProjectSummary, WatchReceipt, WatchSchedule } from '../lib/control-plane'
 import { api, date, newRequestId, useFeed, useOperation } from '../lib/workspace'
@@ -9,11 +9,19 @@ const history = () => api.listWatchReceipts()
 const schedules = () => api.listWatchSchedules()
 const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
+const localFormatters = new Map<string, Intl.DateTimeFormat>()
+
 function localTime(stamp: string, zone: string) {
   try {
-    return new Intl.DateTimeFormat([], {
-      dateStyle: 'medium', timeStyle: 'medium', timeZone: zone,
-    }).format(new Date(stamp))
+    let formatter = localFormatters.get(zone)
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat([], {
+        dateStyle: 'medium', timeStyle: 'medium', timeZone: zone,
+      })
+      if (localFormatters.size >= 32) localFormatters.clear()
+      localFormatters.set(zone, formatter)
+    }
+    return formatter.format(new Date(stamp))
   } catch {
     // Backend and browser may have different time-zone databases.
     return stamp
@@ -78,7 +86,10 @@ export default function RepoWatch({
   const [last, setLast] = useState<WatchReceipt>()
   const [review, setReview] = useState(false)
   const { busy, error, perform } = useOperation()
-  const plan = plans.data?.find((p) => p.project_id === project)
+  const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects])
+  const checkoutIds = useMemo(() => new Set(projects.filter((p) => p.repo_path).map((p) => p.id)), [projects])
+  const planByProject = useMemo(() => new Map((plans.data ?? []).map((p) => [p.project_id, p])), [plans.data])
+  const plan = planByProject.get(project)
   const paused = !!plan?.paused_at
   const staleDraft = !!draft && draft.revision !== plan?.revision
   const time = draft?.time ?? plan?.local_time ?? '09:00'
@@ -147,7 +158,7 @@ export default function RepoWatch({
               <h2>Routine activity</h2>
               {plans.data.map((row) => (
                 <RoutineActivity key={row.project_id} plan={row}
-                  name={projects.find((p) => p.id === row.project_id)?.name ?? row.project_id} />
+                  name={projectNames.get(row.project_id) ?? row.project_id} />
               ))}
             </section>
           )}
@@ -172,15 +183,13 @@ export default function RepoWatch({
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
-                      {plans.data?.find((row) => row.project_id === p.id)?.paused_at
-                        ? ' · Paused' : plans.data?.some((row) => row.project_id === p.id) ? ' · Daily' : ''}
+                      {planByProject.get(p.id)?.paused_at
+                        ? ' · Paused' : planByProject.has(p.id) ? ' · Daily' : ''}
                     </option>
                   ))}
-                {plans.data?.filter((row) =>
-                  !projects.some((p) => p.id === row.project_id && p.repo_path),
-                ).map((row) => (
+                {plans.data?.filter((row) => !checkoutIds.has(row.project_id)).map((row) => (
                   <option key={row.project_id} value={row.project_id}>
-                    {row.project_id} · Checkout unavailable · Daily
+                    {row.project_id} · Checkout unavailable{row.paused_at ? ' · Paused' : ' · Daily'}
                   </option>
                 ))}
               </select>
@@ -282,7 +291,7 @@ export default function RepoWatch({
           {receipts.data?.map((row) => (
             <details className="panel" key={row.id}>
               <summary>
-                {projects.find((p) => p.id === row.project_id)?.name ?? row.project_id} ·{' '}
+                {projectNames.get(row.project_id) ?? row.project_id} ·{' '}
                 {row.scheduled_for ? 'Daily' : 'Manual'} · {date(row.created_at)} · {row.status}
                 {row.deferred ? ' · Deferred' : ''}
               </summary>
