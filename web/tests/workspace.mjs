@@ -247,7 +247,9 @@ async function intercept(route) {
   }
   if (path === '/repo-watch/schedules') return send(plans)
   if (path === '/repo-watch/projects/orbit/schedule') {
-    plans = method === 'PUT' ? [{ project_id: 'orbit', ...body }] : []
+    plans = method === 'PUT'
+      ? [{ project_id: 'orbit', ...body, activity: { state: 'scheduled', next_at: '2027-01-04T03:30:00Z' } }]
+      : []
     return send(plans[0] ?? { enabled: false })
   }
   if (path === '/repo-watch/projects/orbit/check') return send(receipt)
@@ -504,10 +506,37 @@ try {
   await button('Cancel').click()
   await open('watch', 'Daily schedule')
   await label('Registered project').selectOption('orbit')
+  await label('IANA time zone').fill('Asia/Kolkata')
   await button('Save daily check').click()
   await show('Daily check saved')
+  const routine = page.getByRole('article', { name: 'Daily routine: Orbit API' })
+  await routine.getByText('No check due yet', { exact: false }).waitFor()
+  assert.match(await routine.textContent(), /9:00:00\s*AM/)
+  plans[0].activity = {
+    state: 'pending', scheduled_for: '2027-01-04T03:30:00Z',
+    next_at: '2027-01-05T03:30:00Z', deferred: true,
+  }
+  await page.reload()
+  await show('Execution is unconfirmed')
+  assert(!(await routine.textContent()).includes('Git checked'))
+  Object.assign(plans[0].activity, {
+    state: 'blocked', reason: 'Checkout missing', observed_at: '2027-01-04T04:05:00Z',
+    recorded_at: '2027-01-04T04:05:04Z', receipt_id: randomUUID(),
+  })
+  await page.reload()
+  await show('Checkout missing')
+  for (const label of ['Deferred', 'blocked', '9:35:00', '9:35:04'])
+    assert((await routine.textContent()).includes(label), label)
+  assert(!(await routine.textContent()).includes('Git checked'))
+  await snap('routine-blocked', 360)
+  Object.assign(plans[0].activity, { state: 'passed', reason: null })
+  await page.reload()
+  await show('Git checked')
+  await routine.getByText('Deferred').waitFor()
+  await label('Registered project').selectOption('orbit')
   await button('Disable daily check').click()
   await show('Daily check disabled')
+  await routine.waitFor({ state: 'detached' })
   await button('Review one-time check').click()
   await button('Run Git check now').click()
   await show('Git metadata only')

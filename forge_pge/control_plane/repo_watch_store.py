@@ -48,6 +48,7 @@ def record_check(
         now = observed_at or datetime.now(UTC)
         result = {
             **result, "scheduled_for": scheduled_for.isoformat(),
+            "observed_at": now.astimezone(UTC).isoformat(),
             "deferred": now - scheduled_for > timedelta(seconds=60),
         }
     with SessionLocal() as db:

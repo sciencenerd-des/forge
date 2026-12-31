@@ -418,7 +418,7 @@ def restart_workspace(tmp_path):
 # This child code runs against the installed wheel, not the source tree.
 # It verifies the matching revision before importing the control plane.
 _CLOCKED_DESKTOP = """
-import os, sys
+import inspect, os, sys
 from datetime import datetime
 from pathlib import Path
 from forge_pge.control_plane import desktop
@@ -428,6 +428,10 @@ from forge_pge.control_plane import api, inbox
 clock = datetime.fromisoformat(sys.argv[1])
 poll = Path(sys.argv[2])
 original_due, original_set = api.run_due_once, api.set_schedule
+# Earlier wheels used the original zero-argument listing.
+if "now" in inspect.signature(api.schedules).parameters:
+    original_list = api.schedules
+    api.schedules = lambda: original_list(now=clock)
 inbox.now = lambda: clock.isoformat(timespec="microseconds")
 api.set_schedule = lambda project, local, zone: original_set(project, local, zone, now=clock)
 def run_due():
@@ -671,7 +675,13 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
     def assert_history(client):
         assert client.get(done_route).json() == [saved]
         assert client.get(claim_route).json() == [expected_claim]
-        assert client.get("/repo-watch/schedules").json() == [old_schedule]
+        plans = client.get("/repo-watch/schedules").json()
+        assert len(plans) == 1
+        activity = plans[0].pop("activity")
+        assert plans == [old_schedule]
+        assert activity["scheduled_for"] == "2027-01-05T03:30:00+00:00"
+        assert activity["state"] in ("pending", "passed")
+        assert activity["deferred"] is True
 
     poll = state.parent / "candidate.poll"
     with _sidecar(candidate_workspace, revision=candidate, clock=reopened,
@@ -698,6 +708,9 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
         _until(second_poll.is_file)
         assert_history(client)
         assert client.get(watch_path).json() == receipts
+        activity = client.get("/repo-watch/schedules").json()[0]["activity"]
+        assert activity["receipt_id"] == latest["id"] and activity["state"] == "passed"
+        assert activity["observed_at"] == reopened
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == original
     with closing(sqlite3.connect(copied / "control.db")) as check:
         assert check.execute("PRAGMA integrity_check").fetchone() == ("ok",)

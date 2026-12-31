@@ -1,13 +1,68 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CalendarClock, GitBranch } from 'lucide-react'
-import type { ProjectSummary, WatchReceipt } from '../lib/control-plane'
+import type { ProjectSummary, WatchReceipt, WatchSchedule } from '../lib/control-plane'
 import { api, date, newRequestId, useFeed, useOperation } from '../lib/workspace'
-import { Alert, Empty, Heading, Receipt, Status } from '../ui'
+import { Alert, Empty, Facts, Heading, Receipt, Status } from '../ui'
 import LocalModel from './LocalModel'
 
 const history = () => api.listWatchReceipts()
 const schedules = () => api.listWatchSchedules()
 const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+const localFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function localTime(stamp: string, zone: string) {
+  try {
+    let formatter = localFormatters.get(zone)
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat([], {
+        dateStyle: 'medium', timeStyle: 'medium', timeZone: zone,
+      })
+      if (localFormatters.size >= 32) localFormatters.clear()
+      localFormatters.set(zone, formatter)
+    }
+    return formatter.format(new Date(stamp))
+  } catch {
+    // Backend and browser may have different time-zone databases.
+    return stamp
+  }
+}
+
+function RoutineActivity({ plan, name }: { plan: WatchSchedule; name: string }) {
+  const a = plan.activity
+  const local = (stamp: string) => localTime(stamp, plan.zone)
+  return (
+    <article className="panel stack" aria-label={'Daily routine: ' + name}>
+      <div className="spread">
+        <h3>{name}</h3>
+        <div className="row">
+          {a?.deferred && <Status value="Deferred" />}
+          <Status value={a?.state === 'passed' ? 'Git checked' : (a?.state ?? 'unavailable')} />
+        </div>
+      </div>
+      <p>Daily at {plan.local_time} · {plan.zone}</p>
+      {(!a || a.state === 'unavailable') ? (
+        <p>Routine status unavailable. Check saved receipts or update the schedule.</p>
+      ) : (
+        <>
+          {a.state === 'pending' && <p>Due, but no receipt yet. Execution is unconfirmed.</p>}
+          {a.state === 'scheduled' && <p>No check due yet for this schedule.</p>}
+          {a.reason && <p>{a.reason}</p>}
+          <Facts rows={{
+            ...(a.scheduled_for && { 'Latest due': local(a.scheduled_for) }),
+            ...(a.observed_at && { 'Poll observed': local(a.observed_at) }),
+            ...(a.recorded_at && { Recorded: local(a.recorded_at) }),
+            ...(a.next_at && { 'Next scheduled': local(a.next_at) }),
+          }} />
+          {a.receipt_id && <details>
+            <summary>Receipt ID</summary>
+            <code>{a.receipt_id}</code>
+          </details>}
+        </>
+      )}
+    </article>
+  )
+}
 
 export default function RepoWatch({
   projects,
@@ -29,7 +84,10 @@ export default function RepoWatch({
   const [last, setLast] = useState<WatchReceipt>()
   const [review, setReview] = useState(false)
   const { busy, error, perform } = useOperation()
-  const plan = plans.data?.find((p) => p.project_id === project)
+  const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects])
+  const checkoutIds = useMemo(() => new Set(projects.filter((p) => p.repo_path).map((p) => p.id)), [projects])
+  const planByProject = useMemo(() => new Map((plans.data ?? []).map((p) => [p.project_id, p])), [plans.data])
+  const plan = planByProject.get(project)
   const time = draft?.time ?? plan?.local_time ?? '09:00'
   const zone = draft?.zone ?? plan?.zone ?? defaultZone
   const checkout = projects.find((p) => p.id === project)?.repo_path
@@ -81,6 +139,16 @@ export default function RepoWatch({
             Run a direct read-only Git check or schedule one daily. This separate workflow never runs
             tests.
           </Heading>
+          <Alert>{plans.error && 'Daily schedules unavailable. Routine outcomes are hidden.'}</Alert>
+          {!plans.error && !disabled && !!plans.data?.length && (
+            <section className="stack" aria-label="Routine activity">
+              <h2>Routine activity</h2>
+              {plans.data.map((row) => (
+                <RoutineActivity key={row.project_id} plan={row}
+                  name={projectNames.get(row.project_id) ?? row.project_id} />
+              ))}
+            </section>
+          )}
           <section className="panel stack">
             <label>
               Registered project
@@ -102,9 +170,14 @@ export default function RepoWatch({
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
-                      {plans.data?.some((row) => row.project_id === p.id) ? ' · Daily' : ''}
+                      {planByProject.has(p.id) ? ' · Daily' : ''}
                     </option>
                   ))}
+                {plans.data?.filter((row) => !checkoutIds.has(row.project_id)).map((row) => (
+                  <option key={row.project_id} value={row.project_id}>
+                    {row.project_id} · Checkout unavailable · Daily
+                  </option>
+                ))}
               </select>
             </label>
             {checkout && <code>{checkout}</code>}
@@ -145,7 +218,7 @@ export default function RepoWatch({
           <Alert>{error}</Alert>
           <fieldset
             className="stack panel"
-            disabled={!checkout || disabled || busy || !plans.data || !!plans.error || !!pending}
+            disabled={(!checkout && !plan) || disabled || busy || !plans.data || !!plans.error || !!pending}
           >
             <div className="spread">
               <h2 className="row">
@@ -155,10 +228,9 @@ export default function RepoWatch({
               {plan && <Status value={plan.local_time + ' · ' + plan.zone} />}
             </div>
             <p>
-              Runs while Forge is available. After downtime, only the latest missed check is eligible and
-              marked deferred.
+              Only the latest missed check runs when Forge returns. A delay over one minute is
+              marked deferred. Disabling stops future checks, not one already in progress.
             </p>
-            <Alert>{plans.error && 'Daily schedules unavailable.'}</Alert>
             <div className="grid">
               <label>
                 Local time
@@ -174,7 +246,7 @@ export default function RepoWatch({
               </label>
             </div>
             <div className="row">
-              <button className="primary" disabled={!time || !zone.trim()} onClick={() => schedule()}>
+              <button className="primary" disabled={!checkout || !time || !zone.trim()} onClick={() => schedule()}>
                 Save daily check
               </button>
               {plan && <button onClick={() => schedule(true)}>Disable daily check</button>}
@@ -188,8 +260,8 @@ export default function RepoWatch({
           {receipts.data?.map((row) => (
             <details className="panel" key={row.id}>
               <summary>
-                {projects.find((p) => p.id === row.project_id)?.name ?? row.project_id} ·{' '}
-                {date(row.created_at)} · {row.status}
+                {projectNames.get(row.project_id) ?? row.project_id} ·{' '}
+                {row.scheduled_for ? 'Daily' : 'Manual'} · {date(row.created_at)} · {row.status}
                 {row.deferred ? ' · Deferred' : ''}
               </summary>
               <Receipt row={row} />

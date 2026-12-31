@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, time, timedelta
-from uuid import NAMESPACE_URL, uuid4, uuid5
-from zoneinfo import ZoneInfo
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import String, select
 from sqlalchemy.orm import Mapped, mapped_column
@@ -49,9 +49,57 @@ def set_schedule(project_id: str, local_time: str, zone: str, now: datetime | No
         return row.public()
 
 
-def schedules() -> list[dict]:
+def _occurrence(row: WatchSchedule, due: datetime) -> UUID:
+    return uuid5(NAMESPACE_URL, f"forge.repo-watch/{row.revision}/{due.isoformat()}")
+
+
+def _next_slot(row: WatchSchedule, now: datetime) -> datetime:
+    # Construct in wall time, not by adding 24 hours to a UTC instant.
+    tz = ZoneInfo(row.zone)
+    wall = time.fromisoformat(row.local_time)
+    day = now.astimezone(tz).date()
+    candidate = datetime.combine(day, wall, tzinfo=tz).astimezone(UTC)
+    if candidate <= now:
+        candidate = datetime.combine(day + timedelta(days=1), wall, tzinfo=tz).astimezone(UTC)
+    return candidate
+
+
+def schedules(now: datetime | None = None) -> list[dict]:
+    """Project the latest eligible slot without running Git or inferring a dispatch."""
+    now = now or datetime.now(UTC)
     with SessionLocal() as db:
-        return [row.public() for row in db.scalars(select(WatchSchedule))]
+        plans = []
+        due_slots = {}
+        for row in db.scalars(select(WatchSchedule)):
+            plan = row.public()
+            plans.append(plan)
+            try:
+                enabled = datetime.fromisoformat(row.enabled_since)
+                due = latest_due(row.local_time, row.zone, enabled, now)
+                next_at = _next_slot(row, max(now, enabled - timedelta(microseconds=1)))
+            except (ValueError, TypeError, ZoneInfoNotFoundError, OverflowError):
+                plan["activity"] = {"state": "unavailable"}
+                continue
+            activity = {"state": "scheduled", "next_at": next_at.isoformat()}
+            plan["activity"] = activity
+            if due is not None:
+                activity.update(state="pending", scheduled_for=due.isoformat(),
+                                deferred=now - due > timedelta(seconds=60))
+                due_slots[str(_occurrence(row, due))] = (row.project_id, activity)
+        if due_slots:
+            # Not the global last-100 history: unrelated manual runs cannot hide this slot.
+            for receipt in db.scalars(select(WatchReceipt).where(WatchReceipt.id.in_(list(due_slots)))):
+                project, activity = due_slots[receipt.id]
+                result = receipt.result
+                if (receipt.project_id != project
+                        or result.get("scheduled_for") != activity["scheduled_for"]
+                        or result.get("status") not in ("passed", "failed", "blocked")):
+                    activity.update(state="unavailable")
+                    continue
+                activity.update(state=result["status"], receipt_id=receipt.id,
+                                recorded_at=receipt.created_at, observed_at=result.get("observed_at"),
+                                deferred=result.get("deferred"), reason=result.get("reason"))
+        return plans
 
 
 def remove_schedule(project_id: str) -> None:
@@ -94,7 +142,7 @@ def run_due_once(now: datetime | None = None) -> None:
             due = latest_due(row.local_time, row.zone, datetime.fromisoformat(row.enabled_since), now)
             if due is None:
                 continue
-            occurrence = uuid5(NAMESPACE_URL, f"forge.repo-watch/{row.revision}/{due.isoformat()}")
+            occurrence = _occurrence(row, due)
             candidates.append((row, due, occurrence))
         except Exception:
             LOGGER.warning("Repo Watch skipped an unverified schedule occurrence")
@@ -108,7 +156,9 @@ def run_due_once(now: datetime | None = None) -> None:
         if str(occurrence) in existing_ids:
             continue
         try:
-            # Re-verify the schedule revision right before recording in case it changed mid-poll.
+            # A pause/edit can commit while we resolve the project in the other DB.
+            checkout = project_checkout(row.project_id)
+            # This is the read-only handoff, not an exactly-once execution claim.
             with SessionLocal() as db:
                 current = db.get(WatchSchedule, row.project_id)
                 if current is None or current.revision != row.revision:
@@ -116,7 +166,7 @@ def run_due_once(now: datetime | None = None) -> None:
                 exists = db.get(WatchReceipt, str(occurrence)) is not None
             if not exists:
                 record_check(
-                    row.project_id, occurrence, project_checkout(row.project_id),
+                    row.project_id, occurrence, checkout,
                     scheduled_for=due,
                     observed_at=now,
                 )

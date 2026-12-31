@@ -44,6 +44,7 @@ export interface WatchReceipt {
   status: 'passed' | 'failed' | 'blocked' | 'review_ready'
   reason: string | null
   commit: string | null
+  observed_at?: string
   scheduled_for?: string
   deferred?: boolean
   checks: Array<{ name: string; exit_code: number }>
@@ -218,6 +219,16 @@ export interface InboxTask {
 }
 
 export interface WatchSchedule {
+  activity?: {
+    state: 'scheduled' | 'pending' | 'passed' | 'failed' | 'blocked' | 'unavailable'
+    next_at?: string
+    scheduled_for?: string
+    observed_at?: string | null
+    recorded_at?: string
+    deferred?: boolean | null
+    receipt_id?: string
+    reason?: string | null
+  }
   project_id: string
   enabled_since: string
   local_time: string
