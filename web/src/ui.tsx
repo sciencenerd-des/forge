@@ -13,9 +13,9 @@ export function Heading({ title, children }: { title: string; children?: ReactNo
 }
 
 export function Status({ value }: { value: string }) {
-  const tone = ['verified', 'passed', 'running', 'reachable', 'ready'].includes(value)
+  const tone = ['Git checked', 'verified', 'passed', 'running', 'reachable', 'ready'].includes(value)
     ? 'good'
-    : ['pending', 'expired', 'complete_unverified', 'unknown', 'unconfirmed', 'no_tests'].includes(value)
+    : ['Deferred', 'pending', 'expired', 'complete_unverified', 'unknown', 'unconfirmed', 'no_tests'].includes(value)
       ? 'warn'
       : [
             'failed',
