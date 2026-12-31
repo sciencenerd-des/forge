@@ -612,6 +612,15 @@ try {
   offline = true
   await button('Refresh workspace').click()
   await show('Control plane offline')
+  // Health polls every 5s. Recovery should not wait 15–30s for the
+  // slower projects and goals feeds or require a manual refresh.
+  const beforeRecovery = [...writes]
+  offline = false
+  await page.getByRole('link', { name: 'Local online · Control plane' }).waitFor({ timeout: 10000 })
+  await page.getByText('Project list unavailable.', { exact: false }).waitFor({ state: 'hidden', timeout: 3000 })
+  await page.getByRole('link', { name: 'Goals & tasks', exact: true }).first().click()
+  await page.getByText('Goals unavailable.', { exact: false }).waitFor({ state: 'hidden', timeout: 3000 })
+  assert.deepEqual(writes, beforeRecovery)
   assert(!writes.includes('/runtime/runs/start'))
   assert.deepEqual(unexpected, [])
   console.log(
