@@ -50,11 +50,16 @@ function operation(path: string, init: RequestInit, provider?: Provider): Bridge
     if (key && revision && method === 'DELETE' && Number(revision) <= 2147483646)
       return { op: 'forget_preference', project, key, expected_revision: Number(revision) }
   }
+  const remove = /^\/repo-watch\/projects\/([a-zA-Z0-9_-]+)\/schedule\?expected_revision=([a-f0-9-]{36})$/.exec(path)
+  if (remove && method === 'DELETE' && !provider)
+    return { op: 'remove_schedule', project: remove[1], expected_revision: remove[2] }
   const repo = /^\/repo-watch\/projects\/([a-zA-Z0-9_-]+)\/(schedule|check)$/.exec(path)
   if (repo) {
     const [, project, action] = repo
     if (action === 'schedule' && method === 'PUT') return { op: 'save_schedule', project, body }
-    if (action === 'schedule' && method === 'DELETE') return { op: 'remove_schedule', project }
+    if (action === 'schedule' && method === 'POST' && !provider && body && typeof body === 'object'
+      && 'expected_revision' in body && 'paused' in body)
+      return { op: 'pause_schedule', project, expected_revision: body.expected_revision, paused: body.paused }
     if (action === 'check' && method === 'POST') return { op: 'check_repo', project, body }
   }
   throw new Error('This operation is unavailable in the desktop console.')

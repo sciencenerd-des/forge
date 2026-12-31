@@ -176,8 +176,14 @@ pub enum Request {
         project: String,
         body: Value,
     },
+    PauseSchedule {
+        project: String,
+        expected_revision: Uuid,
+        paused: bool,
+    },
     RemoveSchedule {
         project: String,
+        expected_revision: Uuid,
     },
     CheckRepo {
         project: String,
@@ -316,9 +322,24 @@ impl Request {
                 format!("/repo-watch/projects/{}/schedule", path_id(&project)?),
                 Some(body),
             ),
-            Self::RemoveSchedule { project } => write(
-                Method::DELETE,
+            Self::PauseSchedule {
+                project,
+                expected_revision,
+                paused,
+            } => write(
+                Method::POST,
                 format!("/repo-watch/projects/{}/schedule", path_id(&project)?),
+                Some(serde_json::json!({"expected_revision": expected_revision, "paused": paused})),
+            ),
+            Self::RemoveSchedule {
+                project,
+                expected_revision,
+            } => write(
+                Method::DELETE,
+                format!(
+                    "/repo-watch/projects/{}/schedule?expected_revision={expected_revision}",
+                    path_id(&project)?
+                ),
                 None,
             ),
             Self::CheckRepo { project, body } => write(
@@ -492,6 +513,46 @@ mod tests {
         }
         .route()
         .is_err());
+    }
+
+    #[test]
+    fn pause_and_remove_bind_a_local_schedule_revision() {
+        let rev = Uuid::from_u128(7);
+        let request = serde_json::json!({
+            "op":"pause_schedule", "project":"p", "expected_revision":rev, "paused":true
+        });
+        let route = serde_json::from_value::<Request>(request.clone())
+            .unwrap()
+            .route()
+            .unwrap();
+        assert_eq!(route.method, Method::POST);
+        assert_eq!(route.path, "/repo-watch/projects/p/schedule");
+        assert!(route.provider.is_none());
+        assert_eq!(
+            route.body.unwrap(),
+            serde_json::json!({"expected_revision":rev, "paused":true})
+        );
+        for (key, value) in [
+            ("paused", serde_json::json!("true")),
+            ("expected_revision", serde_json::json!("invalid")),
+            ("provider", serde_json::json!("strata")),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = value;
+            assert!(serde_json::from_value::<Request>(bad).is_err());
+        }
+        let route = Request::RemoveSchedule {
+            project: "p".into(),
+            expected_revision: rev,
+        }
+        .route()
+        .unwrap();
+        assert_eq!(route.method, Method::DELETE);
+        assert_eq!(
+            route.path,
+            format!("/repo-watch/projects/p/schedule?expected_revision={rev}")
+        );
+        assert!(route.provider.is_none() && route.body.is_none());
     }
 
     #[test]

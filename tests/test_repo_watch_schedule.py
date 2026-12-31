@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -31,7 +32,7 @@ def test_deferred_check_is_written_once_across_worker_restart(tmp_path, monkeypa
     database = "sqlite:///" + str(tmp_path / "schedule.db")
     engine = create_engine(database)
     schedule.Base.metadata.create_all(engine, tables=[
-        schedule.WatchSchedule.__table__, store.WatchReceipt.__table__,
+        schedule.WatchSchedule.__table__, schedule.PausedSchedule.__table__, store.WatchReceipt.__table__,
     ])
 
     def bind(engine):
@@ -41,7 +42,7 @@ def test_deferred_check_is_written_once_across_worker_restart(tmp_path, monkeypa
 
     bind(engine)
     monkeypatch.setattr(schedule, "project_checkout", lambda project_id: None)
-    schedule.set_schedule("project", "09:00", "Asia/Kolkata", now=utc(1, 4))
+    plan = schedule.set_schedule("project", "09:00", "Asia/Kolkata", now=utc(1, 4))
     assert schedule.set_schedule("project", "09:00", "Asia/Kolkata", now=utc(3, 4))[
         "enabled_since"
     ] == utc(1, 4).isoformat()
@@ -57,7 +58,7 @@ def test_deferred_check_is_written_once_across_worker_restart(tmp_path, monkeypa
     assert rows[0]["commit"] is None
     assert rows[0]["checks"] == []
     assert rows[0]["deferred"] is True
-    schedule.remove_schedule("project")
+    schedule.remove_schedule("project", plan["revision"])
     schedule.run_due_once(utc(4, 5))
     assert store.watch_receipts() == rows
     restarted.dispose()
@@ -66,7 +67,7 @@ def test_deferred_check_is_written_once_across_worker_restart(tmp_path, monkeypa
 def _database(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + str(tmp_path / "routine.db"))
     schedule.Base.metadata.create_all(engine, tables=[
-        schedule.WatchSchedule.__table__, store.WatchReceipt.__table__,
+        schedule.WatchSchedule.__table__, schedule.PausedSchedule.__table__, store.WatchReceipt.__table__,
     ])
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(schedule, "SessionLocal", factory)
@@ -107,7 +108,7 @@ def test_visible_routine_recovery_and_disable(tmp_path, monkeypatch):
         schedule.run_due_once(utc(4, 6))
         assert activity(utc(4, 6)) == result
         assert [r["id"] for r in store.watch_receipts()] == [result["receipt_id"]]
-    schedule.remove_schedule("p")
+    schedule.remove_schedule("p", schedule.schedules(utc(4, 6))[0]["revision"])
     schedule.run_due_once(utc(5, 6))
     assert schedule.schedules(utc(5, 6)) == []
     assert len(store.watch_receipts()) == 1
@@ -124,13 +125,14 @@ def test_visible_routine_recovery_and_disable(tmp_path, monkeypatch):
 def test_schedule_changed_while_resolving_checkout(tmp_path, monkeypatch):
     engine = _database(tmp_path, monkeypatch)
     for edit in (True, False):
-        schedule.set_schedule("p", "09:00", "UTC", now=utc(1, 0))
+        plan = schedule.set_schedule("p", "09:00", "UTC", now=utc(1, 0))
+        revision = plan["revision"]
 
         def resolve(project):
             if edit:
-                schedule.set_schedule(project, "12:00", "UTC", now=utc(1, 10))
+                schedule.set_schedule(project, "12:00", "UTC", now=utc(1, 10), expected_revision=revision)
             else:
-                schedule.remove_schedule(project)
+                schedule.remove_schedule(project, revision)
             return None
 
         monkeypatch.setattr(schedule, "project_checkout", resolve)
@@ -139,6 +141,7 @@ def test_schedule_changed_while_resolving_checkout(tmp_path, monkeypatch):
         plans = schedule.schedules(utc(1, 10))
         if edit:
             assert plans[0]["activity"] == {"state": "scheduled", "next_at": utc(1, 12).isoformat()}
+            schedule.remove_schedule("p", plans[0]["revision"])
         else:
             assert not plans
     engine.dispose()
@@ -175,7 +178,9 @@ def test_next_slot_uses_schedule_timezone_and_dst(tmp_path, monkeypatch):
         (datetime(2027, 3, 14, 6, tzinfo=UTC), "02:30", datetime(2027, 3, 14, 7, 30, tzinfo=UTC)),
         (datetime(2027, 11, 7, 6, tzinfo=UTC), "01:30", datetime(2027, 11, 8, 6, 30, tzinfo=UTC)),
     ]:
-        schedule.set_schedule("p", local, "America/New_York", now=now)
+        prior = schedule.schedules(now)
+        schedule.set_schedule("p", local, "America/New_York", now=now,
+                              expected_revision=prior[0]["revision"] if prior else None)
         assert schedule.schedules(now)[0]["activity"]["next_at"] == expected.isoformat()
     engine.dispose()
 
@@ -206,4 +211,86 @@ def test_activity_binds_to_exact_slot_even_beyond_history_window(tmp_path, monke
         saved.project_id = "other"
         db.commit()
     assert schedule.schedules(utc(1, 10))[0]["activity"]["state"] == "unavailable"
+    engine.dispose()
+
+
+def test_pause_survives_restart_and_resume_skips_missed_slots(tmp_path, monkeypatch):
+    engine = _database(tmp_path, monkeypatch)
+    lookups = []
+    monkeypatch.setattr(schedule, "project_checkout", lambda project: lookups.append(project))
+    plan = schedule.set_schedule("p", "09:00", "Asia/Kolkata", utc(1, 1))
+    schedule.run_due_once(utc(1, 4))
+    receipt = store.watch_receipts()
+    assert len(receipt) == 1
+    paused = schedule.change_pause("p", plan["revision"], True, utc(1, 5))
+    engine.dispose()
+    engine = _database(tmp_path, monkeypatch)
+    schedule.run_due_once(utc(8, 5))
+    assert schedule.schedules(utc(8, 5)) == [{**paused, "activity": {"state": "paused"}}]
+    assert lookups == ["p"]
+    with schedule.SessionLocal() as db:
+        assert db.get(schedule.WatchSchedule, "p") is None
+    resumed = schedule.change_pause("p", paused["revision"], False, utc(8, 6))
+    assert resumed["local_time"] == "09:00" and resumed["zone"] == "Asia/Kolkata"
+    assert resumed["enabled_since"] == utc(8, 6).isoformat()
+    assert len({row["revision"] for row in [plan, paused, resumed]}) == 3
+    schedule.run_due_once(utc(8, 7))
+    assert store.watch_receipts() == receipt
+    assert schedule.schedules(utc(8, 7))[0]["activity"]["next_at"] == utc(9, 3, 30).isoformat()
+    schedule.run_due_once(utc(9, 3, 30))
+    schedule.run_due_once(utc(9, 4))
+    assert lookups == ["p", "p"]
+    assert len(store.watch_receipts()) == 2
+    engine.dispose()
+
+
+def test_pause_during_checkout_and_stale_requests_fail_closed(tmp_path, monkeypatch):
+    engine = _database(tmp_path, monkeypatch)
+    plan = schedule.set_schedule("p", "09:00", "UTC", utc(1, 0))
+
+    def interrupt(project):
+        schedule.change_pause(project, plan["revision"], True, utc(1, 10))
+
+    monkeypatch.setattr(schedule, "project_checkout", interrupt)
+    schedule.run_due_once(utc(1, 10))
+    assert not store.watch_receipts()
+    paused = schedule.schedules(utc(1, 11))[0]
+    for revision in (None, paused["revision"], plan["revision"]):
+        with pytest.raises(schedule.ScheduleConflict):
+            schedule.set_schedule("p", "12:00", "UTC", utc(1, 11), expected_revision=revision)
+    with pytest.raises(schedule.ScheduleConflict):
+        schedule.remove_schedule("p", plan["revision"])
+    schedule.remove_schedule("p", paused["revision"])
+    with pytest.raises(schedule.ScheduleConflict):
+        schedule.change_pause("p", paused["revision"], False)
+    with pytest.raises(schedule.ScheduleConflict):
+        schedule.set_schedule("p", "09:00", "UTC", expected_revision=plan["revision"])
+    assert schedule.schedules() == []
+    engine.dispose()
+
+
+def test_concurrent_edit_and_pause_have_one_winner(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    engine = _database(tmp_path, monkeypatch)
+    revision = schedule.set_schedule("p", "09:00", "UTC", utc(1, 0))["revision"]
+    barrier = Barrier(2)
+
+    def submit(edit):
+        barrier.wait(timeout=5)
+        try:
+            if edit:
+                return schedule.set_schedule("p", "11:00", "UTC", utc(1, 1),
+                                             expected_revision=revision)["revision"]
+            return schedule.change_pause("p", revision, True, utc(1, 1))["revision"]
+        except schedule.ScheduleConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, [True, False]))
+    plans = schedule.schedules(utc(1, 2))
+    assert len(plans) == 1
+    assert [r for r in results if r] == [plans[0]["revision"]]
+    assert bool(plans[0]["paused_at"]) == bool(results[1])
     engine.dispose()

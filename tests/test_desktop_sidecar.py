@@ -61,6 +61,22 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
             events = client.get(event_path, headers=headers).json()["events"]
             assert [event["kind"] for event in events] == ["requested"]
             assert events[0]["scope_digest"] == action.json()["digest"]
+            schedule = "/repo-watch/projects/fixture/schedule"
+            saved = client.put(schedule, headers=headers, json={
+                "local_time": "09:00", "zone": "Asia/Kolkata",
+            }).json()
+            # A manual check cannot take a scheduled occurrence ID.
+            assert client.post("/repo-watch/projects/fixture/check", headers=headers, json={
+                "occurrence_id": "80936c0e-0b28-5600-9000-000000000082",
+            }).status_code == 422
+            pause = {"paused": True, "expected_revision": saved["revision"]}
+            assert client.post(schedule, json=pause).status_code == 401
+            for bad in [{**pause, "paused": "yes"}, {**pause, "checkout": "/tmp"}, {"paused": True}]:
+                assert client.post(schedule, headers=headers, json=bad).status_code == 422
+            paused = client.post(schedule, headers=headers, json=pause).json()
+            assert paused["paused_at"] and paused["revision"] != saved["revision"]
+            assert client.post(schedule, headers=headers, json=pause).status_code == 409
+            assert client.delete(schedule, headers=headers).status_code == 422
             memory_path = "/memory/projects/fixture"
             assert client.get(memory_path).status_code == 401
             preference = memory_path + "/export_format"
@@ -93,6 +109,18 @@ def test_desktop_sidecar_protected_ready_and_parent_pipe_shutdown(tmp_path, stat
         assert marker.is_file()
         ready = json.loads(marker.read_text())
         with httpx.Client(base_url=f"http://127.0.0.1:{ready['port']}", trust_env=False) as client:
+            assert client.get("/repo-watch/schedules", headers=headers).json() == [
+                {**paused, "activity": {"state": "paused"}},
+            ]
+            resumed = client.post(schedule, headers=headers, json={
+                "paused": False, "expected_revision": paused["revision"],
+            }).json()
+            assert resumed["paused_at"] is None and resumed["zone"] == saved["zone"]
+            assert client.delete(schedule, headers=headers,
+                                 params={"expected_revision": paused["revision"]}).status_code == 409
+            assert client.delete(schedule, headers=headers,
+                                 params={"expected_revision": resumed["revision"]}).status_code == 200
+            assert client.get("/repo-watch/schedules", headers=headers).json() == []
             assert client.get(memory_path, headers=headers).json() == [forgotten.json()]
             assert client.put(preference, headers=headers, json={"value": "csv", "expected_revision": 1}).status_code == 409
         proc.stdin.close()

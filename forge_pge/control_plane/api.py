@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfoNotFoundError
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, Security
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import UUID4, BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,8 @@ from .inbox import router as inbox_router
 from .models import ApprovalRecord, RunEventRecord, RunRecord
 from .repo_watch_local import LocalRequest, LocalResult, inspect_local
 from .repo_watch_schedule import (
+    ScheduleConflict,
+    change_pause,
     project_checkout,
     remove_schedule,
     run_due_once,
@@ -140,7 +142,8 @@ def translate_errors(error: Exception) -> HTTPException:
 
 
 class RepoWatchRun(BaseModel):
-    occurrence_id: UUID
+    # Manual IDs must never occupy the UUIDv5 namespace of scheduled slots.
+    occurrence_id: UUID4
 
 
 @app.post(
@@ -190,7 +193,15 @@ def repo_watch_check(project_id: str, body: RepoWatchRun) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
+class RepoWatchPauseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: UUID
+    paused: StrictBool
+
+
 class RepoWatchScheduleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: UUID | None = None
     local_time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     zone: str = Field(min_length=1, max_length=128)
 
@@ -205,14 +216,32 @@ def repo_watch_save_schedule(project_id: str, body: RepoWatchScheduleInput) -> d
     if project_checkout(project_id) is None:
         raise HTTPException(404, "No registered checkout for this project")
     try:
-        return set_schedule(project_id, body.local_time, body.zone)
+        return set_schedule(project_id, body.local_time, body.zone,
+                            expected_revision=str(body.expected_revision) if body.expected_revision else None)
+    except ScheduleConflict as exc:
+        raise HTTPException(409, "Schedule changed. Reload and review it before saving.") from exc
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise HTTPException(422, "Enter a valid IANA time zone, such as Asia/Kolkata.") from exc
 
 
+@app.post("/repo-watch/projects/{project_id}/schedule", dependencies=[Depends(require_control_token)])
+def repo_watch_pause_schedule(project_id: str, body: RepoWatchPauseInput) -> dict:
+    if not body.paused and project_checkout(project_id) is None:
+        raise HTTPException(404, "Register this checkout before resuming.")
+    try:
+        return change_pause(project_id, str(body.expected_revision), body.paused)
+    except ScheduleConflict as exc:
+        raise HTTPException(409, "Schedule changed. Review its current state.") from exc
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise HTTPException(422, "Invalid saved schedule. Disable and recreate it.") from exc
+
+
 @app.delete("/repo-watch/projects/{project_id}/schedule", dependencies=[Depends(require_control_token)])
-def repo_watch_delete_schedule(project_id: str) -> dict:
-    remove_schedule(project_id)
+def repo_watch_delete_schedule(project_id: str, expected_revision: UUID) -> dict:
+    try:
+        remove_schedule(project_id, str(expected_revision))
+    except ScheduleConflict as exc:
+        raise HTTPException(409, "Schedule changed. Review its current state.") from exc
     return {"enabled": False}
 
 

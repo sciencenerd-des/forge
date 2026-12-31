@@ -45,10 +45,12 @@ function RoutineActivity({ plan, name }: { plan: WatchSchedule; name: string }) 
         <p>Routine status unavailable. Check saved receipts or update the schedule.</p>
       ) : (
         <>
+          {a.state === 'paused' && <p>Paused. Missed checks will not run when you resume.</p>}
           {a.state === 'pending' && <p>Due, but no receipt yet. Execution is unconfirmed.</p>}
           {a.state === 'scheduled' && <p>No check due yet for this schedule.</p>}
           {a.reason && <p>{a.reason}</p>}
           <Facts rows={{
+            ...(plan.paused_at && { 'Paused at': local(plan.paused_at) }),
             ...(a.scheduled_for && { 'Latest due': local(a.scheduled_for) }),
             ...(a.observed_at && { 'Poll observed': local(a.observed_at) }),
             ...(a.recorded_at && { Recorded: local(a.recorded_at) }),
@@ -78,7 +80,7 @@ export default function RepoWatch({
   const receipts = useFeed(history, 15000)
   const plans = useFeed(schedules, 15000)
   const [project, setProject] = useState(initialProject)
-  const [draft, setDraft] = useState<{ time: string; zone: string }>()
+  const [draft, setDraft] = useState<{ time: string; zone: string; revision?: string }>()
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState('')
   const [last, setLast] = useState<WatchReceipt>()
@@ -88,6 +90,8 @@ export default function RepoWatch({
   const checkoutIds = useMemo(() => new Set(projects.filter((p) => p.repo_path).map((p) => p.id)), [projects])
   const planByProject = useMemo(() => new Map((plans.data ?? []).map((p) => [p.project_id, p])), [plans.data])
   const plan = planByProject.get(project)
+  const paused = !!plan?.paused_at
+  const staleDraft = !!draft && draft.revision !== plan?.revision
   const time = draft?.time ?? plan?.local_time ?? '09:00'
   const zone = draft?.zone ?? plan?.zone ?? defaultZone
   const checkout = projects.find((p) => p.id === project)?.repo_path
@@ -101,13 +105,22 @@ export default function RepoWatch({
       setReview(false)
     }, receipts.refresh)
   }
-  function schedule(remove = false) {
+  function schedule(action: 'save' | 'pause' | 'resume' | 'disable') {
     setMessage('')
     void perform(async () => {
-      if (remove) await api.removeWatchSchedule(project)
-      else await api.saveWatchSchedule(project, time, zone.trim())
+      if (action === 'save') {
+        if (staleDraft || paused) return
+        await api.saveWatchSchedule(project, time, zone.trim(), plan?.revision)
+      } else {
+        if (!plan?.revision) return
+        if (action === 'disable') await api.removeWatchSchedule(plan)
+        else await api.pauseWatchSchedule(plan, action === 'pause')
+      }
       setDraft(undefined)
-      setMessage(remove ? 'Daily check disabled.' : 'Daily check saved.')
+      setMessage({
+        save: 'Daily check saved.', pause: 'Daily check paused.',
+        resume: 'Daily check resumed.', disable: 'Daily check disabled.',
+      }[action])
     }, plans.refresh)
   }
   return (
@@ -170,12 +183,13 @@ export default function RepoWatch({
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
-                      {planByProject.has(p.id) ? ' · Daily' : ''}
+                      {planByProject.get(p.id)?.paused_at
+                        ? ' · Paused' : planByProject.has(p.id) ? ' · Daily' : ''}
                     </option>
                   ))}
                 {plans.data?.filter((row) => !checkoutIds.has(row.project_id)).map((row) => (
                   <option key={row.project_id} value={row.project_id}>
-                    {row.project_id} · Checkout unavailable · Daily
+                    {row.project_id} · Checkout unavailable{row.paused_at ? ' · Paused' : ' · Daily'}
                   </option>
                 ))}
               </select>
@@ -229,27 +243,44 @@ export default function RepoWatch({
             </div>
             <p>
               Only the latest missed check runs when Forge returns. A delay over one minute is
-              marked deferred. Disabling stops future checks, not one already in progress.
+              marked deferred. Pause keeps your schedule. Disable removes it. Neither cancels a check
+              already in progress.
             </p>
             <div className="grid">
               <label>
                 Local time
                 <input
                   type="time"
+                  disabled={paused || staleDraft}
                   value={time}
-                  onChange={(e) => setDraft({ time: e.target.value, zone })}
+                  onChange={(e) => setDraft({ time: e.target.value, zone, revision: plan?.revision })}
                 />
               </label>
               <label>
                 IANA time zone
-                <input value={zone} onChange={(e) => setDraft({ time, zone: e.target.value })} />
+                <input disabled={paused || staleDraft} value={zone} onChange={(e) => setDraft({ time, zone: e.target.value, revision: plan?.revision })} />
               </label>
             </div>
+            {staleDraft && <Alert>The schedule changed elsewhere. Discard your draft to review it.</Alert>}
             <div className="row">
-              <button className="primary" disabled={!checkout || !time || !zone.trim()} onClick={() => schedule()}>
-                Save daily check
-              </button>
-              {plan && <button onClick={() => schedule(true)}>Disable daily check</button>}
+              {!paused && (
+                <button className="primary" disabled={!checkout || !time || !zone.trim() || staleDraft}
+                  onClick={() => schedule('save')}>
+                  Save daily check
+                </button>
+              )}
+              {draft && <button onClick={() => setDraft(undefined)}>Discard changes</button>}
+              {plan && (
+                <>
+                  <button disabled={!!draft || !plan.revision || (paused && !checkout)}
+                    onClick={() => schedule(paused ? 'resume' : 'pause')}>
+                    {paused ? 'Resume daily check' : 'Pause daily check'}
+                  </button>
+                  <button disabled={!!draft || !plan.revision} onClick={() => schedule('disable')}>
+                    Disable daily check
+                  </button>
+                </>
+              )}
             </div>
             <p role="status">{message}</p>
           </fieldset>
