@@ -246,9 +246,10 @@ async function intercept(route) {
     return send(t)
   }
   if (path === '/repo-watch/schedules') return send(plans)
-  if (url.pathname === '/api/repo-watch/projects/orbit/schedule') {
+  const requestUrl = new URL(url)
+  if (requestUrl.pathname === '/api/repo-watch/projects/orbit/schedule') {
     const current = plans[0]
-    const expected = method === 'DELETE' ? url.searchParams.get('expected_revision') : body.expected_revision
+    const expected = method === 'DELETE' ? requestUrl.searchParams.get('expected_revision') : body.expected_revision
     if (expected !== current?.revision) return send({ detail: 'Schedule changed. Review its current state.' }, 409)
     if (method === 'DELETE') {
       plans = []
