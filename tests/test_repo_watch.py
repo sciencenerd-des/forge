@@ -52,3 +52,32 @@ def test_gitfile_checkout_is_not_followed(tmp_path):
     assert result["status"] == "blocked"
     assert result["commit"] is None
     assert result["checks"] == []
+
+
+def test_gitfile_has_actionable_feedback_in_both_reviews(tmp_path, monkeypatch):
+    import pytest
+
+    from forge_pge.control_plane import pinned_sandbox, repo_watch, strata_batch, strata_review
+
+    (tmp_path / ".git").write_text("gitdir: /private/never-follow\n")
+    monkeypatch.setattr(repo_watch, "_git", lambda *_: pytest.fail("must not follow gitfiles"))
+    result = check_checkout(str(tmp_path))
+    assert result["status"] == "blocked"
+    assert "worktree" in result["reason"] and "standalone" in result["reason"]
+    assert "never-follow" not in result["reason"]
+    options = dict(goal_id=str(uuid4()), run_id=str(uuid4()), goal="Review this file",
+                   model="fixture-qwen", expires_at="2030-01-01T00:00:00+00:00",
+                   endpoint_url="http://127.0.0.1:18500/v1")
+    for review, paths in [(strata_review, {"target": "a.py"}), (strata_batch, {"targets": ["a.py", "b.py"]})]:
+        with pytest.raises(pinned_sandbox.ScopeUnavailable) as error:
+            review.prepare(str(tmp_path), **options, **paths)
+        assert str(error.value) == result["reason"]
+
+
+def test_symlink_not_misreported_as_worktree(tmp_path):
+    target = tmp_path / "gitfile"
+    target.write_text("gitdir: /private/never-follow\n")
+    (tmp_path / ".git").symlink_to(target)
+    result = check_checkout(str(tmp_path))
+    assert result["status"] == "blocked" and result["checks"] == []
+    assert "worktree" not in result["reason"]

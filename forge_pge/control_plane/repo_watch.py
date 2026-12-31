@@ -7,6 +7,9 @@ import re
 import subprocess
 from pathlib import Path
 
+GITFILE_REASON = (
+    "This checkout uses a .git file. Register a standalone Git clone instead of a linked worktree or submodule."
+)
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
@@ -45,7 +48,9 @@ def check_checkout(path: str | None) -> dict:
     try:
         p = Path(path).expanduser().resolve(strict=True)
         git = p / ".git"
-        if not git.is_dir() or git.is_symlink():
+        if not git.is_symlink() and git.is_file():
+            return receipt("blocked", GITFILE_REASON)
+        if git.is_symlink() or not git.is_dir():
             return receipt("blocked", "Select a registered standalone Git checkout.")
         result = _git(p, "rev-parse", "--verify", "HEAD^{commit}")
         candidate = result.stdout.strip()

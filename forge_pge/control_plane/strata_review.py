@@ -163,10 +163,7 @@ def _read(checkout, commit, target):
 def prepare(checkout, **kwargs):
     try:
         options = _options(**kwargs)
-        found = sandbox.check_checkout(checkout)
-        if found["status"] != "passed" or not found.get("commit"):
-            raise sandbox.ScopeUnavailable("Registered checkout has no readable pinned commit.")
-        commit = found["commit"]
+        commit = sandbox.review_commit(checkout)
         baseline, _ = _read(checkout, commit, options["target"])
     except sandbox.ScopeUnavailable:
         raise
