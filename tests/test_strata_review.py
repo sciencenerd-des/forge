@@ -433,7 +433,7 @@ if "now" in inspect.signature(api.schedules).parameters:
     original_list = api.schedules
     api.schedules = lambda: original_list(now=clock)
 inbox.now = lambda: clock.isoformat(timespec="microseconds")
-api.set_schedule = lambda project, local, zone: original_set(project, local, zone, now=clock)
+api.set_schedule = lambda project, local, zone, **kw: original_set(project, local, zone, now=clock, **kw)
 def run_due():
     original_due(clock)
     poll.touch()
@@ -678,6 +678,8 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
         plans = client.get("/repo-watch/schedules").json()
         assert len(plans) == 1
         activity = plans[0].pop("activity")
+        assert plans[0].pop("paused_at") is None
+        assert plans[0].pop("revision")
         assert plans == [old_schedule]
         assert activity["scheduled_for"] == "2027-01-05T03:30:00+00:00"
         assert activity["state"] in ("pending", "passed")
@@ -721,6 +723,8 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
         # remain intact; no historical events/preferences are fabricated.
         assert old_entries <= new_schema
         assert {(kind, name) for kind, name, _ in new_schema - old_entries} == {
+            ("table", "repo_watch_paused"),
+            ("index", "sqlite_autoindex_repo_watch_paused_1"),
             ("table", "desktop_project_preferences"),
             ("table", "inbox_events"),
             ("table", "inbox_private_candidates"),
@@ -730,6 +734,7 @@ def test_previous_wheel_upgrade_week_offline_and_rollback(restart_workspace, wir
             ("index", "sqlite_autoindex_inbox_events_2"),
             ("index", "sqlite_autoindex_inbox_private_candidates_1"),
         }
+        assert check.execute("SELECT count(*) FROM repo_watch_paused").fetchone() == (0,)
         assert check.execute("SELECT count(*) FROM inbox_events").fetchone() == (0,)
         assert check.execute("SELECT count(*) FROM inbox_private_candidates").fetchone() == (0,)
         assert check.execute("SELECT count(*) FROM desktop_project_preferences").fetchone() == (0,)

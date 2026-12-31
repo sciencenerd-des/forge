@@ -27,3 +27,24 @@ Already dispatched Git reads can finish, and concurrent polls can perform
 duplicate reads but persist one receipt per occurrence. This is not an
 exactly-once guarantee for actions or inference. No push notifications or
 operating-system wake timers are installed.
+
+## Pause, resume or disable
+
+Select a project in Repo Watch. **Pause daily check** keeps its time and zone,
+even after quitting Forge. **Resume daily check** starts a fresh schedule at
+the moment of resumption. A check missed while paused is never caught up.
+**Disable daily check** removes the schedule entirely. All three preserve old
+receipts. Neither pausing nor disabling interrupts an already dispatched read.
+You can still request a one-time check while paused. Save or discard unsaved
+edits before changing state. A removed project can be paused or disabled but
+must be registered again before resumption.
+
+The authenticated schedule endpoint now returns a revision. PUT without a
+revision creates a schedule or repeats an identical save; edits require
+expected_revision. POST takes only the revision (expected_revision) and a
+strict paused boolean. DELETE requires the expected_revision query parameter.
+A stale change returns 409: reload, review the current schedule and retry
+explicitly. Manual occurrence IDs are UUIDv4, distinct from scheduled UUIDv5
+IDs. Update paired clients before editing. Do not mix old and new writers on
+one database. Paused records live in an additive table outside the poller's
+runnable set; rollback should use the untouched pre-upgrade backup.

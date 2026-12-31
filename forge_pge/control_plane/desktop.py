@@ -78,7 +78,7 @@ ROUTES = {
     "/approvals": {"GET"},
     "/repo-watch/receipts": {"GET"},
     "/repo-watch/schedules": {"GET"},
-    "/repo-watch/projects/{project_id}/schedule": {"PUT", "DELETE"},
+    "/repo-watch/projects/{project_id}/schedule": {"PUT", "POST", "DELETE"},
     "/repo-watch/projects/{project_id}/check": {"POST"},
     "/repo-watch/local-model": {"POST"},
     "/memory/projects/{project_id}": {"GET"},

@@ -219,8 +219,10 @@ export interface InboxTask {
 }
 
 export interface WatchSchedule {
+  revision: string
+  paused_at?: string | null
   activity?: {
-    state: 'scheduled' | 'pending' | 'passed' | 'failed' | 'blocked' | 'unavailable'
+    state: 'paused' | 'scheduled' | 'pending' | 'passed' | 'failed' | 'blocked' | 'unavailable'
     next_at?: string
     scheduled_for?: string
     observed_at?: string | null
@@ -387,14 +389,20 @@ export class ControlPlaneClient {
     return this.request('/repo-watch/schedules')
   }
 
-  saveWatchSchedule(projectId: string, localTime: string, zone: string): Promise<WatchSchedule> {
+  saveWatchSchedule(projectId: string, localTime: string, zone: string, revision?: string): Promise<WatchSchedule> {
     return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/schedule`, {
-      method: 'PUT', body: JSON.stringify({ local_time: localTime, zone }),
+      method: 'PUT', body: JSON.stringify({ local_time: localTime, zone, expected_revision: revision }),
     })
   }
 
-  removeWatchSchedule(projectId: string): Promise<{ enabled: false }> {
-    return this.request(`/repo-watch/projects/${encodeURIComponent(projectId)}/schedule`, {
+  pauseWatchSchedule(plan: WatchSchedule, paused: boolean): Promise<WatchSchedule> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(plan.project_id)}/schedule`, {
+      method: 'POST', body: JSON.stringify({ expected_revision: plan.revision, paused }),
+    })
+  }
+
+  removeWatchSchedule(plan: WatchSchedule): Promise<{ enabled: false }> {
+    return this.request(`/repo-watch/projects/${encodeURIComponent(plan.project_id)}/schedule?expected_revision=${encodeURIComponent(plan.revision)}`, {
       method: 'DELETE',
     })
   }

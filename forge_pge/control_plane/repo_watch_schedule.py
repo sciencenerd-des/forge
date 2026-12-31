@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from datetime import UTC, datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import String, select
+from sqlalchemy import String, literal, select, text, union_all
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .database import Base, SessionLocal
@@ -16,8 +17,7 @@ from .repo_watch_store import WatchReceipt, record_check
 LOGGER = logging.getLogger(__name__)
 
 
-class WatchSchedule(Base):
-    __tablename__ = "repo_watch_schedules"
+class ScheduleFields:
     project_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     revision: Mapped[str] = mapped_column(String(36))
     local_time: Mapped[str] = mapped_column(String(5))
@@ -26,27 +26,90 @@ class WatchSchedule(Base):
 
     def public(self) -> dict:
         return {
-            "project_id": self.project_id, "local_time": self.local_time,
+            "project_id": self.project_id, "revision": self.revision, "local_time": self.local_time,
             "zone": self.zone, "enabled_since": self.enabled_since,
         }
 
 
-def set_schedule(project_id: str, local_time: str, zone: str, now: datetime | None = None) -> dict:
+class WatchSchedule(ScheduleFields, Base):
+    __tablename__ = "repo_watch_schedules"
+
+
+class PausedSchedule(ScheduleFields, Base):
+    # Keep paused rows out of the runnable set, including for older readers.
+    __tablename__ = "repo_watch_paused"
+    paused_at: Mapped[str] = mapped_column(String(40))
+
+
+class ScheduleConflict(Exception):
+    pass
+
+
+@contextmanager
+def _writer(project_id: str):
+    """Serialize transitions even when the active row doesn't exist. No Git I/O."""
+    with SessionLocal.begin() as db:
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            db.execute(text("BEGIN IMMEDIATE"))
+        elif dialect == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(72361, hashtext(:project))"),
+                       {"project": project_id})
+        else:
+            raise RuntimeError("Unsupported schedule database")
+        active = db.get(WatchSchedule, project_id)
+        paused = db.get(PausedSchedule, project_id)
+        if active and paused:
+            raise ScheduleConflict
+        yield db, active, paused
+
+
+def set_schedule(project_id: str, local_time: str, zone: str, now: datetime | None = None,
+                 *, expected_revision: str | None = None) -> dict:
     ZoneInfo(zone)
     time.fromisoformat(local_time)
-    with SessionLocal() as db:
-        row = db.get(WatchSchedule, project_id)
+    with _writer(project_id) as (db, row, paused):
+        if paused or (expected_revision is not None and (not row or row.revision != expected_revision)):
+            raise ScheduleConflict
         if row is not None and row.local_time == local_time and row.zone == zone:
             return row.public()
         if row is None:
             row = WatchSchedule(project_id=project_id)
             db.add(row)
+        elif expected_revision is None:
+            raise ScheduleConflict
         row.revision = str(uuid4())
         row.local_time = local_time
         row.zone = zone
         row.enabled_since = (now or datetime.now(UTC)).astimezone(UTC).isoformat()
-        db.commit()
         return row.public()
+
+
+def change_pause(project_id: str, expected_revision: str, pause: bool,
+                 now: datetime | None = None) -> dict:
+    with _writer(project_id) as (db, active, paused):
+        source = active if pause else paused
+        if source is None or source.revision != expected_revision:
+            raise ScheduleConflict
+        stamp = (now or datetime.now(UTC)).astimezone(UTC).isoformat()
+        values = dict(source.public(), revision=str(uuid4()))
+        if pause:
+            target = PausedSchedule(**values, paused_at=stamp)
+        else:
+            ZoneInfo(source.zone)
+            time.fromisoformat(source.local_time)
+            target = WatchSchedule(**dict(values, enabled_since=stamp))
+        db.delete(source)
+        db.add(target)
+        return {**target.public(), "paused_at": stamp if pause else None}
+
+
+def remove_schedule(project_id: str, expected_revision: str) -> None:
+    with _writer(project_id) as (db, active, paused):
+        row = active or paused
+        if not row or row.revision != expected_revision:
+            raise ScheduleConflict
+        db.delete(row)
 
 
 def _occurrence(row: WatchSchedule, due: datetime) -> UUID:
@@ -70,9 +133,20 @@ def schedules(now: datetime | None = None) -> list[dict]:
     with SessionLocal() as db:
         plans = []
         due_slots = {}
-        for row in db.scalars(select(WatchSchedule)):
-            plan = row.public()
+        # One statement so a move cannot temporarily hide or duplicate a project.
+        def fields(cls):
+            return cls.project_id, cls.revision, cls.local_time, cls.zone, cls.enabled_since
+
+        listing = union_all(
+            select(*fields(WatchSchedule), literal(None).label("paused_at")),
+            select(*fields(PausedSchedule), PausedSchedule.paused_at),
+        )
+        for row in db.execute(listing):
+            plan = dict(row._mapping)
             plans.append(plan)
+            if row.paused_at is not None:
+                plan["activity"] = {"state": "paused"}
+                continue
             try:
                 enabled = datetime.fromisoformat(row.enabled_since)
                 due = latest_due(row.local_time, row.zone, enabled, now)
@@ -100,14 +174,6 @@ def schedules(now: datetime | None = None) -> list[dict]:
                                 recorded_at=receipt.created_at, observed_at=result.get("observed_at"),
                                 deferred=result.get("deferred"), reason=result.get("reason"))
         return plans
-
-
-def remove_schedule(project_id: str) -> None:
-    with SessionLocal() as db:
-        row = db.get(WatchSchedule, project_id)
-        if row is not None:
-            db.delete(row)
-            db.commit()
 
 
 def latest_due(local_time: str, zone: str, enabled_since: datetime, now: datetime) -> datetime | None:

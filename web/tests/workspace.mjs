@@ -246,11 +246,26 @@ async function intercept(route) {
     return send(t)
   }
   if (path === '/repo-watch/schedules') return send(plans)
-  if (path === '/repo-watch/projects/orbit/schedule') {
-    plans = method === 'PUT'
-      ? [{ project_id: 'orbit', ...body, activity: { state: 'scheduled', next_at: '2027-01-04T03:30:00Z' } }]
-      : []
-    return send(plans[0] ?? { enabled: false })
+  if (url.pathname === '/api/repo-watch/projects/orbit/schedule') {
+    const current = plans[0]
+    const expected = method === 'DELETE' ? url.searchParams.get('expected_revision') : body.expected_revision
+    if (expected !== current?.revision) return send({ detail: 'Schedule changed. Review its current state.' }, 409)
+    if (method === 'DELETE') {
+      plans = []
+      return send({ enabled: false })
+    }
+    const activity = { state: 'scheduled', next_at: '2027-01-04T03:30:00Z' }
+    if (method === 'POST') {
+      assert.deepEqual(Object.keys(body).sort(), ['expected_revision', 'paused'])
+      assert.equal(typeof body.paused, 'boolean')
+      assert.equal(body.paused, !current.paused_at)
+      plans = [{ ...current, revision: randomUUID(), paused_at: body.paused ? stamp : null,
+        activity: body.paused ? { state: 'paused' } : activity }]
+    } else {
+      assert.equal(method, 'PUT')
+      plans = [{ project_id: 'orbit', ...body, revision: randomUUID(), activity }]
+    }
+    return send(plans[0])
   }
   if (path === '/repo-watch/projects/orbit/check') return send(receipt)
   if (path === '/repo-watch/receipts') return send([receipt])
@@ -534,6 +549,25 @@ try {
   await show('Git checked')
   await routine.getByText('Deferred').waitFor()
   await label('Registered project').selectOption('orbit')
+  // A newer edit in another window cannot be paused by this stale tab.
+  plans[0].revision = randomUUID()
+  await button('Pause daily check').click()
+  await show('Schedule changed')
+  await button('Pause daily check').click()
+  await show('Daily check paused')
+  await page.reload()
+  await routine.getByText('Paused. Missed checks', { exact: false }).waitFor()
+  assert(!(await routine.textContent()).includes('Next scheduled'))
+  await label('Registered project').selectOption('orbit')
+  assert(await label('IANA time zone').isDisabled())
+  assert.equal(await label('IANA time zone').inputValue(), 'Asia/Kolkata')
+  await snap('routine-paused', 360)
+  await button('Resume daily check').click()
+  await show('Daily check resumed')
+  await routine.getByText('No check due yet', { exact: false }).waitFor()
+  await label('IANA time zone').fill('UTC')
+  assert(await button('Pause daily check').isDisabled())
+  await button('Discard changes').click()
   await button('Disable daily check').click()
   await show('Daily check disabled')
   await routine.waitFor({ state: 'detached' })

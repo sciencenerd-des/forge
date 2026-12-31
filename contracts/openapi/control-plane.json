@@ -1204,10 +1204,30 @@
         "title": "ReceiptOut",
         "type": "object"
       },
+      "RepoWatchPauseInput": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "format": "uuid",
+            "title": "Expected Revision",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "paused"
+        ],
+        "title": "RepoWatchPauseInput",
+        "type": "object"
+      },
       "RepoWatchRun": {
         "properties": {
           "occurrence_id": {
-            "format": "uuid",
+            "format": "uuid4",
             "title": "Occurrence Id",
             "type": "string"
           }
@@ -1219,7 +1239,20 @@
         "type": "object"
       },
       "RepoWatchScheduleInput": {
+        "additionalProperties": false,
         "properties": {
+          "expected_revision": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
           "local_time": {
             "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
             "title": "Local Time",
@@ -4235,6 +4268,16 @@
               "title": "Project Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Expected Revision",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4267,6 +4310,60 @@
           }
         ],
         "summary": "Repo Watch Delete Schedule"
+      },
+      "post": {
+        "operationId": "repo_watch_pause_schedule_repo_watch_projects__project_id__schedule_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepoWatchPauseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Repo Watch Pause Schedule Repo Watch Projects  Project Id  Schedule Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Repo Watch Pause Schedule"
       },
       "put": {
         "operationId": "repo_watch_save_schedule_repo_watch_projects__project_id__schedule_put",
