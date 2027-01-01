@@ -75,6 +75,9 @@ def provider():
         def do_GET(self):
             if self.auth():
                 assert self.path == "/v1/models"
+                if state["mode"] == "identity-stall" and state["generations"]:
+                    state["release"].wait(6)
+                    return
                 self.send(200, {"data": [{"id": MODEL, "owned_by": "strata", "created": 123,
                     "status": {"value": "loaded"}, "max_model_len": 262144,
                     "context_length": 262144, "max_context_length": 262144}]})
@@ -750,3 +753,24 @@ def test_batch_preflight_reports_auth_probe_http_403_accurately(project, provide
     assert resp.status_code == 424
     assert "authentication probe returned HTTP 403" in resp.json()["detail"]
     assert "rejected the local key" not in resp.json()["detail"]
+
+
+def test_batch_distinguishes_completion_stages(project, provider, monkeypatch):
+    client, _ = project
+    route, endpoint, body, _ = create(client, provider)
+    provider["mode"] = "identity-stall"
+    original = batch.strata._provider
+    monkeypatch.setattr(batch.strata, "_provider", lambda opts, key, guard, seconds:
+                        original(opts, key, guard, 1 if seconds == 240 else seconds))
+    headers = {**HEADERS, "X-Forge-Strata": KEY}
+    try:
+        result = client.post(endpoint + "/code", headers=headers, json=body).json()
+    finally:
+        provider["release"].set()
+    receipt = result["receipt"]
+    assert receipt["status"] == "blocked" and not receipt.get("review")
+    assert "post-response model check" in receipt["reason"] and "timed out" in receipt["reason"]
+    assert KEY not in str(result) and "candidate_sha256" not in receipt
+    assert client.get(route, headers=HEADERS).json() == [result]
+    assert client.post(endpoint + "/code", headers=headers, json=body).json() == result
+    assert len(provider["generations"]) == 1

@@ -40,6 +40,27 @@ def endpoint(value: str) -> str:
     return f"http://127.0.0.1:{match[1]}/v1"
 
 
+class ModelChangedAfterCompletion(local.LocalProviderError):
+    """The last residency probe returned a different instance or context."""
+
+
+def completion_failure(error):
+    # Never include transport exception text, model content or credential material.
+    if isinstance(error, local.LocalProviderTimeout):
+        reasons = {
+            "send": "Strata timed out connecting or sending the completion request.",
+            "headers": "Strata timed out waiting for completion response headers.",
+            "body": "Strata timed out reading the completion response body.",
+            "identity": "Strata returned a completion, but the post-response model check timed out.",
+        }
+        return reasons.get(error.stage, "Strata generation timed out within the approved request deadline.") + (
+            " No patch was produced."
+        )
+    if isinstance(error, ModelChangedAfterCompletion):
+        return "The Strata model instance changed after completion or its context changed. No patch was produced."
+    return "Strata model identity or exact completion evidence is unavailable."
+
+
 @dataclass(frozen=True)
 class StrataProvider(coding.BudgetProvider):
     port: int = 8080
@@ -104,9 +125,14 @@ class StrataProvider(coding.BudgetProvider):
         if (not isinstance(usage, dict) or type(usage.get("prompt_tokens")) is not int
                 or usage["prompt_tokens"] != count or type(usage.get("completion_tokens")) is not int
                 or not 1 <= usage["completion_tokens"] <= body["max_tokens"]
-                or "strata_mcp" in reply
-                or replace(self, timeout=min(self.timeout, 10)).resident() != identity):
-            raise local.LocalProviderError("Strata completion usage or model instance differs from the counted request.")
+                or "strata_mcp" in reply):
+            raise local.LocalProviderError("Strata completion usage differs from the counted request.")
+        try:
+            current = replace(self, timeout=min(self.timeout, 10)).resident()
+        except local.LocalProviderTimeout:
+            raise local.LocalProviderTimeout(stage="identity") from None
+        if current != identity:
+            raise ModelChangedAfterCompletion()
         # Both component counts have already satisfied the bounded wire
         # contract. Do not invent a total when a provider supplies a malformed
         # or contradictory one. Derive only when the field is absent.
@@ -268,10 +294,8 @@ def execute(scope, digest, key, checkpoint, prepared: ReviewPreparation):
                                              "input_tokens": [prepared.input_tokens], "token_usage": usage}}
     except SyntaxError:
         return sandbox.blocked(scope, "The proposed edit did not compile. No code was run.")
-    except local.LocalProviderTimeout:
-        return sandbox.blocked(scope, "Strata generation timed out within the approved request deadline. No patch was produced.")
-    except local.LocalProviderError:
-        return sandbox.blocked(scope, "Strata model identity or exact completion evidence is unavailable.")
+    except local.LocalProviderError as exc:
+        return sandbox.blocked(scope, completion_failure(exc))
     except (ValueError, TypeError, OSError, RecursionError):
         # Fixed diagnostic labels, never raw model output or exception content.
         reasons = {

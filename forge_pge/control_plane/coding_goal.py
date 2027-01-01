@@ -115,7 +115,9 @@ class BudgetProvider(local.LocalProvider):
             self.checkpoint()
             try:
                 yield
-            except (OSError, http.client.HTTPException, local.LocalProviderTimeout):
+            # Watchdog shutdown can also surface as EOF in a partial JSON body.
+            except (OSError, http.client.HTTPException, local.LocalProviderTimeout,
+                    json.JSONDecodeError, UnicodeDecodeError):
                 if expired.is_set():
                     raise local.LocalProviderTimeout("Local provider request timed out") from None
                 raise

@@ -32,6 +32,10 @@ class LocalProviderHTTPError(LocalProviderError):
 class LocalProviderTimeout(LocalProviderError):
     """The loopback server did not respond within the request timeout."""
 
+    def __init__(self, message="Local provider request timed out", *, stage=None):
+        super().__init__(message)
+        self.stage = stage
+
 
 @dataclass(frozen=True)
 class LocalProvider:
@@ -90,13 +94,16 @@ class LocalProvider:
         if self.bearer is not None:
             headers["Authorization"] = "Bearer " + self.bearer
         conn = self._connection()
+        stage = "send"
         try:
             with self._guard(conn):
                 conn.request(method, path, body=encoded, headers=headers)
+                stage = "headers"
                 with conn.getresponse() as response:
                     if response.status != 200:
                         # Never log the response body, Location header or bearer.
                         raise LocalProviderHTTPError(response.status)
+                    stage = "body"
                     raw = response.read(MAX_BYTES + 1)
                     if len(raw) > MAX_BYTES:
                         raise LocalProviderError("Local provider response exceeds byte limit")
@@ -104,8 +111,9 @@ class LocalProvider:
                     if not isinstance(data, dict):
                         raise LocalProviderError("Invalid local response object")
                     return data
-        except TimeoutError:
-            raise LocalProviderTimeout("Local provider request timed out") from None
+        except (TimeoutError, LocalProviderTimeout):
+            # Socket timeouts and watchdog shutdowns cross the same boundary.
+            raise LocalProviderTimeout(stage=stage) from None
         except (OSError, http.client.HTTPException, UnicodeError, ValueError):
             raise LocalProviderError("Local provider request failed or returned invalid JSON; no fallback") from None
         finally:
