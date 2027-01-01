@@ -90,10 +90,15 @@ def wire():
             assert self.path == "/v1/models"
             if mode != "keyless" and not self.authenticated():
                 return
+            if state["completions"] and mode == "identity-stall":
+                state["release"].wait(6)
+                return
             metadata = {"id": "other" if mode == "wrong-model" else MODEL, "owned_by": "strata",
                         "created": 12345 + int(mode == "switch" and bool(state["counts"])),
                         "status": {"value": "unloaded" if mode == "off" else "loaded"},
                         "max_model_len": 262144, "context_length": 262144, "max_context_length": 262144}
+            if state["completions"] and mode == "identity-change":
+                metadata["created"] += 1
             if mode == "alias":
                 metadata["alias_of"] = "canonical-fixture"
             self.reply(200, {"object": "list", "data": [metadata]})
@@ -124,6 +129,14 @@ def wire():
             assert req == state["counts"][-1]
             state["completions"].append(req)
             state["entered"].set()
+            if mode == "body-stall":
+                self.send_response(200)
+                self.send_header("Content-Length", "128")
+                self.end_headers()
+                self.wfile.write(b'{"private-fragment":')
+                self.wfile.flush()
+                state["release"].wait(6)
+                return
             if mode == "pause":
                 state["release"].wait(state["pause_seconds"])
             user = json.loads(req["messages"][-1]["content"])
@@ -768,3 +781,50 @@ def test_strata_browser(review_project, wire, monkeypatch):
         assert task.state == "complete"
         _receipt(task.receipt)
     assert len(wire["completions"]) == 1
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("pause", "response headers"),
+    ("body-stall", "response body"),
+    ("identity-stall", "post-response model check"),
+    ("identity-change", "model instance changed after completion"),
+])
+def test_strata_distinguishes_completion_stages(review_project, wire, monkeypatch, mode, expected):
+    client, route, body = _task(wire)
+    wire.update(mode=mode, pause_seconds=6)
+    original = inbox.strata._provider
+
+    def shorter(options, key, checkpoint, timeout):
+        # Shorten only the fixture's execution transport, not approval or readiness.
+        return original(options, key, checkpoint, 1 if timeout == 240 else timeout)
+
+    monkeypatch.setattr(inbox.strata, "_provider", shorter)
+    try:
+        result = client.post(route + "/code", headers=STRATA_HEADERS, json=body).json()
+    finally:
+        wire["release"].set()
+    receipt = result["receipt"]
+    assert receipt["status"] == "blocked" and not receipt.get("review")
+    assert receipt["checks"] == [] and expected in receipt["reason"]
+    assert ("timed out" in receipt["reason"]) == (mode != "identity-change")
+    assert "private-fragment" not in str(result) and KEY not in str(result)
+    assert wire["paths"][-1] == ("/v1/models" if mode.startswith("identity") else "/v1/chat/completions")
+    calls = wire["paths"].copy()
+    assert client.post(route + "/code", headers=STRATA_HEADERS, json=body).json() == result
+    assert wire["paths"] == calls and len(wire["completions"]) == 1
+
+
+def test_strata_connection_timeout_stage_hides_exception(monkeypatch):
+    class Connection:
+        def connect(self):
+            raise TimeoutError(KEY)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(inbox.strata.StrataProvider, "_connection", lambda self: Connection())
+    provider = inbox.strata.StrataProvider(MODEL, KEY)
+    with pytest.raises(inbox.strata.local.LocalProviderTimeout) as exc:
+        provider._request("POST", "/v1/chat/completions", {})
+    reason = inbox.strata.completion_failure(exc.value)
+    assert "connecting or sending" in reason and KEY not in reason and KEY not in str(exc.value)

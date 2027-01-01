@@ -93,6 +93,20 @@ The next gate is a separately approved, isolated candidate test action that
 authenticates the exact patch/candidate and runs independent tests before
 promotion to a verified coding result.
 
+### Identifying a stalled static review
+
+The single-file and batch receipts distinguish sending a completion request,
+waiting for response headers, reading the response body, and checking the
+resident model after the completion. A changed model or context also blocks
+the result. These are fixed diagnostic messages: no prompt, response fragment
+or credential is added. A blocked review produces no patch and replaying its
+request must not issue a second completion.
+
+The provider uses non-streaming JSON. Headers do **not** indicate the first
+model token. These stages cannot separate inference queueing, prompt processing
+and generation, or reclassify earlier receipts. The tests exercise a loopback
+fixture with deliberately delayed responses, not a live model.
+
 ### Candidate verification prerequisite (not a runnable action)
 
 The internal batch test artifact contract reconstructs the exact candidate

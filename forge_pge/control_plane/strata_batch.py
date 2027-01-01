@@ -269,9 +269,7 @@ def execute(scope, digest, key, checkpoint, prepared, recall=None):
         return sandbox.blocked(scope, "Selected project memory changed or expired. No patch was produced."), None
     except SyntaxError:
         return sandbox.blocked(scope, "At least one proposed batch file did not compile. No patch was produced."), None
-    except local.LocalProviderTimeout:
-        return sandbox.blocked(scope, "Strata generation timed out within the approved request deadline. No patch was produced."), None
-    except local.LocalProviderError:
-        return sandbox.blocked(scope, "Strata model identity or exact completion evidence is unavailable."), None
+    except local.LocalProviderError as exc:
+        return sandbox.blocked(scope, strata.completion_failure(exc)), None
     except (ValueError, TypeError, OSError, RecursionError):
         return sandbox.blocked(scope, "The entire batch was rejected by the approved static review constraints."), None
