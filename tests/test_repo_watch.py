@@ -81,3 +81,45 @@ def test_symlink_not_misreported_as_worktree(tmp_path):
     result = check_checkout(str(tmp_path))
     assert result["status"] == "blocked" and result["checks"] == []
     assert "worktree" not in result["reason"]
+
+
+def test_checkout_uses_single_lstat_and_handles_missing_or_file_path(tmp_path, monkeypatch):
+    import os
+
+    from forge_pge.control_plane import repo_watch
+
+    regular = tmp_path / "file.txt"
+    regular.write_text("not a directory\n")
+    for candidate in (tmp_path, regular):
+        result = check_checkout(str(candidate))
+        assert result == {
+            "status": "blocked",
+            "reason": "Select a registered standalone Git checkout.",
+            "commit": None,
+            "checks": [],
+        }
+
+    git_path = tmp_path.resolve() / ".git"
+    git_path.write_text("gitdir: /private/never-follow\n")
+    lstat_calls = []
+    stat_calls = []
+    real_lstat = os.lstat
+    real_stat = os.stat
+
+    def counting_lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(git_path):
+            lstat_calls.append(path)
+        return real_lstat(path, *args, **kwargs)
+
+    def counting_stat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(git_path):
+            stat_calls.append(path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(repo_watch.os, "lstat", counting_lstat)
+    monkeypatch.setattr(repo_watch.os, "stat", counting_stat)
+    result = check_checkout(str(tmp_path))
+    assert result["status"] == "blocked"
+    assert result["reason"] == repo_watch.GITFILE_REASON
+    assert len(lstat_calls) == 1
+    assert stat_calls == []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -48,9 +49,13 @@ def check_checkout(path: str | None) -> dict:
     try:
         p = Path(path).expanduser().resolve(strict=True)
         git = p / ".git"
-        if not git.is_symlink() and git.is_file():
+        try:
+            mode = os.lstat(git).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return receipt("blocked", "Select a registered standalone Git checkout.")
+        if stat.S_ISREG(mode):
             return receipt("blocked", GITFILE_REASON)
-        if git.is_symlink() or not git.is_dir():
+        if not stat.S_ISDIR(mode):
             return receipt("blocked", "Select a registered standalone Git checkout.")
         result = _git(p, "rev-parse", "--verify", "HEAD^{commit}")
         candidate = result.stdout.strip()
