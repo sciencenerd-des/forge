@@ -242,6 +242,14 @@ logic. The hosted real-Docker tests exercise the actual separately approved
 batch review and candidate verification with those same reference repairs
 returned by a scripted Strata endpoint; they are not an inference benchmark.
 
+The money and pagination contracts include integers above the exact range of
+binary64. The CSV contract includes standalone carriage returns and CRLF.
+Negative controls check that near-correct implementations fail these probes.
+The changed contracts change the three case digests: compare attempts by
+digest, not by case name alone. A local desktop patch is still a review
+proposal, not a passing verification receipt. The report rejects malformed
+run records, including boolean or floating-point exit codes.
+
 Run the local contract and report tests with
 `pytest -q tests/test_desktop_coding_cases.py`. On a trusted host with the
 existing prebuilt Forge sandbox, explicitly set `FORGE_REAL_DOCKER_TESTS=1` and

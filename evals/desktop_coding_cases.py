@@ -37,6 +37,8 @@ def test_render():
     assert render(101) == '1.01'
     assert render(-5) == '-0.05'
     assert render(0) == '0.00'
+    assert render(9007199254740993) == '90071992547409.93'
+    assert render(-100000000000000001) == '-1000000000000000.01'
 
 def test_pipeline():
     assert render(total([199, 1])) == '2.00'
@@ -82,6 +84,7 @@ def test_count():
     assert count(5, 2) == 3
     assert count(0, 2) == 0
     assert count(6, 2) == 3
+    assert count(2**53 + 1, 2) == 2**52 + 1
     with pytest.raises(ValueError):
         count(1, 0)
 
@@ -119,12 +122,17 @@ def test_policy():
          {"fields.py": "def quote(text):\n    return text\n",
           "aggregate.py": "def total(values):\n    return sum(values)\n"},
          IMPORT_ROOT + """import csv
+import io
 from fields import quote
 from aggregate import total
 
 def test_text():
-    for value in ['blue,red', 'say "yes"', 'a\\nb', 'plain']:
-        assert next(csv.reader([quote(value)])) == [value]
+    for value in ['blue,red', 'say "yes"', 'a\\nb', 'a\\rb', 'a\\r\\nb', 'plain']:
+        field = quote(value)
+        assert next(csv.reader([field])) == [value]
+        # A whole writerow result also parses alone but splits a larger row.
+        record = io.StringIO('left,' + field + ',right\\r\\n', newline='')
+        assert list(csv.reader(record, strict=True)) == [['left', value, 'right']]
 
 def test_total():
     assert total([None, 0, -2, 7, None]) == 5
@@ -138,26 +146,38 @@ def classify(receipt: dict | None) -> str:
     """A verification observation, not a model score or proof of semantic safety."""
     if receipt is None:
         return "not_run"
-    result = receipt.get("verification_result") or {}
-    runs = result.get("runs", [])
-    if any(run.get("status") == "no_tests" and run.get("exit_code") == 5
-           and run.get("isolation_config_verified") is True and run.get("cleanup") == "removed"
-           and re.fullmatch(r"[0-9a-f]{64}", str(run.get("container_id")))
-           for run in runs):
-        return "no_tests" if receipt.get("status") == "blocked" else "blocked"
-    if len(runs) != 2 or [r.get("phase") for r in runs] != ["baseline", "candidate"]:
+    if not isinstance(receipt, dict):
         return "blocked"
-    if any(r.get("isolation_config_verified") is not True or r.get("cleanup") != "removed"
-           or (r.get("status"), r.get("exit_code")) not in {("failed", 1), ("passed", 0)}
-           for r in runs):
+    result = receipt.get("verification_result")
+    if not isinstance(result, dict) or result.get("applied") is not False:
         return "blocked"
-    if (any(not re.fullmatch(r"[0-9a-f]{64}", str(r.get("container_id"))) for r in runs)
-            or runs[0]["container_id"] == runs[1]["container_id"]):
+    runs = result.get("runs")
+    if not isinstance(runs, list) or len(runs) not in (1, 2):
+        return "blocked"
+    for phase, run in zip(("baseline", "candidate"), runs):
+        if (not isinstance(run, dict) or run.get("phase") != phase
+                or type(run.get("exit_code")) is not int
+                or not isinstance(run.get("status"), str)
+                or not isinstance(run.get("container_id"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", run["container_id"])
+                or run.get("isolation_config_verified") is not True or run.get("cleanup") != "removed"):
+            return "blocked"
+        if (run["status"], run["exit_code"]) not in {("failed", 1), ("passed", 0), ("no_tests", 5)}:
+            return "blocked"
+    # The verifier stops at the first no-tests phase.
+    if len(runs) == 2 and (runs[0]["status"] == "no_tests"
+                           or runs[0]["container_id"] == runs[1]["container_id"]):
+        return "blocked"
+    if runs[-1]["status"] == "no_tests":
+        if receipt.get("status") == "blocked" and result.get("comparison") is None:
+            return "no_tests"
+        return "blocked"
+    if len(runs) != 2:
         return "blocked"
     states = tuple(r["status"] for r in runs)
     expected = {("failed", "passed"): "failure_to_pass", ("passed", "passed"): "both_passed",
                 ("failed", "failed"): "both_failed", ("passed", "failed"): "regression"}
-    if result.get("comparison") != expected[states] or result.get("applied") is not False:
+    if result.get("comparison") != expected[states]:
         return "blocked"
     if states == ("failed", "passed") and receipt.get("status") == "passed":
         return "passed"

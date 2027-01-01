@@ -75,11 +75,15 @@ def test_trusted_oracle_sensitivity(case, tmp_path):
     for reverted in ("all", None, *case.files):
         for path, text in case.files.items():
             (tmp_path / path).write_text(text if reverted in ("all", path) else FIXES[case.id][path])
-        result = subprocess.run([sys.executable, "-I", "-B", "-m", "pytest", "-q",
-                                 "-c", os.devnull, "-p", "no:cacheprovider", "tests"],
-                                cwd=tmp_path, capture_output=True, text=True, timeout=20,
-                                env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
-        assert result.returncode == (0 if reverted is None else 1), result.stdout + result.stderr
+        _check_contract(tmp_path, 0 if reverted is None else 1)
+
+
+def _check_contract(tmp_path, expected_exit):
+    result = subprocess.run([sys.executable, "-I", "-B", "-m", "pytest", "-q",
+                             "-c", os.devnull, "-p", "no:cacheprovider", "tests"],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=20,
+                            env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+    assert result.returncode == expected_exit, result.stdout + result.stderr
 
 
 def _receipt(states=("failed", "passed"), comparison="failure_to_pass"):
@@ -161,3 +165,91 @@ def test_corpus_inbox(case, mode, setup_inbox, provider, request):
     assert row["status"] == "passed", receipt
     assert len(provider["generations"]) == 1
     assert subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True) == ""
+
+
+@pytest.mark.parametrize("case_id,path,implementation", [
+    ("integer-money", "display.py", "def render(paise):\n    return f'{paise / 100:.2f}'\n"),
+    ("pagination", "pages.py", "import math\ndef count(length, size):\n"
+     "    if size <= 0: raise ValueError('size')\n    return math.ceil(length / size)\n"),
+    ("csv-total", "fields.py", """def quote(text):
+    if any(c in text for c in (',', '"', '\\n')):
+        return '"' + text.replace('"', '""') + '"'
+    return text
+"""),
+], ids=["float-money", "float-ceiling", "unquoted-carriage-return"])
+def test_oracle_rejects_near_miss(case_id, path, implementation, tmp_path):
+    # Reviewed, fixed negative controls. Never execute a live provider response here.
+    case = next(c for c in CASES if c.id == case_id)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_contract.py").write_text(case.contract)
+    for filename, text in FIXES[case_id].items():
+        (tmp_path / filename).write_text(implementation if filename == path else text)
+    _check_contract(tmp_path, 1)
+
+
+@pytest.mark.parametrize("implementation,expected", [
+    ("""import csv
+import io
+
+def quote(text):
+    buffer = io.StringIO(newline='')
+    csv.writer(buffer).writerow([text])
+    return buffer.getvalue()
+""", 1),
+    ("""def quote(text):
+    return '"' + text.replace('"', '""') + '"'
+""", 0),
+], ids=["whole-record-not-field", "always-quote"])
+def test_csv_field_composition(implementation, expected, tmp_path):
+    # The existing reference fix already covers minimal quoting.
+    case = next(c for c in CASES if c.id == "csv-total")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_contract.py").write_text(case.contract)
+    (tmp_path / "aggregate.py").write_text(FIXES[case.id]["aggregate.py"])
+    (tmp_path / "fields.py").write_text(implementation)
+    _check_contract(tmp_path, expected)
+
+
+@pytest.mark.parametrize("index,bad_code", [(0, True), (1, False), (0, 1.0), (1, 0.0)])
+def test_noninteger_exit_cannot_count_as_a_pass(index, bad_code):
+    receipt = _receipt()
+    receipt["verification_result"]["runs"][index]["exit_code"] = bad_code
+    assert classify(receipt) == "blocked"
+
+
+def test_no_tests_requires_an_integer_exit():
+    receipt = _receipt(("no_tests",), None)
+    receipt["verification_result"]["runs"][0]["exit_code"] = 5.0
+    assert classify(receipt) == "blocked"
+
+
+@pytest.mark.parametrize("runs", [None, 42, "oops", {}, [None], [{"status": "passed", "exit_code": []}]])
+def test_malformed_runs_are_blocked(runs):
+    receipt = _receipt()
+    receipt["verification_result"]["runs"] = runs
+    assert classify(receipt) == "blocked"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("container_id", int("1" * 64)), ("status", []), ("exit_code", {}),
+])
+def test_malformed_candidate_evidence_is_blocked(field, value):
+    receipt = _receipt()
+    receipt["verification_result"]["runs"][1][field] = value
+    assert classify(receipt) == "blocked"
+
+
+@pytest.mark.parametrize("receipt", [[], {"verification_result": ["oops"]}])
+def test_malformed_receipt_is_blocked(receipt):
+    assert classify(receipt) == "blocked"
+
+
+def test_no_tests_requires_a_valid_prefix_and_no_application():
+    receipt = _receipt(("failed", "no_tests"), None)
+    assert classify(receipt) == "no_tests"
+    receipt["verification_result"]["applied"] = True
+    assert classify(receipt) == "blocked"
+    receipt["verification_result"]["applied"] = False
+    receipt["verification_result"]["runs"][0]["cleanup"] = "unconfirmed"
+    assert classify(receipt) == "blocked"
+    assert classify(_receipt(("no_tests", "no_tests"), None)) == "blocked"
