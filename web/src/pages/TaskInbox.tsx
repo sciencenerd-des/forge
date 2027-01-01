@@ -27,12 +27,14 @@ import {
   type Feed,
   type Goal,
 } from '../lib/workspace'
+import { reviewSetups, type ReviewSetup } from '../lib/review-setups'
 import Workflow from '../Workflow'
 import ActivityTimeline from './ActivityTimeline'
 import { MemoryPicker, MemoryPreview } from './MemorySelection'
 import { useMemoryPreview } from '../lib/memory-preview'
 import { Alert, Empty, Facts, Filter, Heading, Receipt, Status } from '../ui'
 
+const defaultEndpoint = 'http://127.0.0.1:8080/v1'
 const actions = [
   {
     id: gitAction,
@@ -77,7 +79,9 @@ export default function Goals({
   const [effort, setEffort] = useState('low')
   const [useMemory, setUseMemory] = useState(false)
   const [memoryRefs, setMemoryRefs] = useState<MemoryReference[]>([])
-  const [strataEndpoint, setStrataEndpoint] = useState('http://127.0.0.1:8080/v1')
+  const [strataEndpoint, setStrataEndpoint] = useState(defaultEndpoint)
+  const [copiedFrom, setCopiedFrom] = useState<string>()
+  const setupDetails = useRef<HTMLDetailsElement>(null)
   const batchReview = action === strataBatchAction
   const staticReview = action === strataAction || batchReview
   const verification = action === verificationAction
@@ -105,6 +109,30 @@ export default function Goals({
   const eligible = projects.filter((p) => p.repo_path)
   const selected = goal?.project_id ?? (project || (eligible.length === 1 ? eligible[0].id : ''))
   const checkout = eligible.find((p) => p.id === selected)
+  const root = checkout?.repo_path
+  const setups = !goal && root && goals.data && !goals.error
+    ? reviewSetups(goals.data, selected, root) : []
+  const changedCheckout = !!copiedFrom && copiedFrom !== checkout?.repo_path
+  function loadSetup(setup: ReviewSetup) {
+    if (!checkout?.repo_path || operation.busy || disabled || goals.error) return
+    setProject(checkout.id)
+    setCopiedFrom(checkout.repo_path)
+    setAction(setup.action)
+    setModel(setup.model)
+    setModulePath(setup.files)
+    setStrataEndpoint(setup.endpoint)
+    resetMemory()
+    if (setupDetails.current) setupDetails.current.open = false
+    document.getElementById('title')?.focus()
+  }
+  function clearSetup() {
+    if (!copiedFrom) return
+    setCopiedFrom(undefined)
+    setModel('')
+    setModulePath('')
+    setStrataEndpoint(defaultEndpoint)
+    resetMemory()
+  }
   const explicitMemory = batchReview && useMemory && memoryRefs.length > 0
     ? { project_id: selected, preferences: memoryRefs } : undefined
   function resetMemory() {
@@ -175,7 +203,7 @@ export default function Goals({
       </Empty>
     )
   const blocked =
-    disabled || operation.busy || !checkout || (!goal && !title.trim()) || !!goal?.unavailable
+    disabled || operation.busy || changedCheckout || !checkout || (!goal && !title.trim()) || !!goal?.unavailable
     || (verification && (!goal || !sourceSelected))
     || (batchReview && useMemory && memoryRefs.length === 0)
   const composer = (
@@ -204,6 +232,33 @@ export default function Goals({
           }}
         />
       )}
+      {setups.length > 0 && (
+        <details className="review-setups" ref={setupDetails}>
+          <summary>Reuse a Strata setup · {checkout?.name}</summary>
+          <p>Replace the review fields with files, model and local address from a previous static review.
+            Keep your new goal. No patch, preferences, key or approval carries over.</p>
+          {setups.map(({ setup, completed, id }) => (
+            <div key={id} className="spread">
+              <div>
+                <strong>{setup.files.split('\n').join(', ')}</strong>
+                <small>{setup.model} · {setup.endpoint}</small>
+                <small>Reviewed {date(completed)} · Not a test result</small>
+              </div>
+              <button type="button" disabled={disabled || operation.busy}
+                aria-label={'Use setup for ' + setup.files.split('\n').join(', ') + ' with ' + setup.model + ' at ' + setup.endpoint}
+                onClick={() => loadSetup(setup)}>Use setup</button>
+            </div>
+          ))}
+        </details>
+      )}
+      {copiedFrom && (
+        <div className="spread">
+          <p role="status">{changedCheckout
+            ? 'The checkout changed. Clear the copied setup before continuing.'
+            : 'Setup copied. Review scope pins the current commit for fresh approval. Save draft keeps only the goal.'}</p>
+          <button type="button" disabled={operation.busy} onClick={clearSetup}>Clear setup</button>
+        </div>
+      )}
       <fieldset className="choices" disabled={operation.busy}>
         <legend className="sr-only">Choose a task</legend>
         {actions.filter(({ id }) => id !== verificationAction || !!goal).map(({ id, name, note, icon: Icon }) => (
@@ -220,7 +275,7 @@ export default function Goals({
               name="action"
               value={id}
               checked={action === id}
-              onChange={() => { setAction(id); resetMemory() }}
+              onChange={() => { clearSetup(); setAction(id); resetMemory() }}
             />
           </label>
         ))}
@@ -343,7 +398,7 @@ export default function Goals({
               aria-label="Project"
               value={selected}
               disabled={operation.busy}
-              onChange={(e) => { setProject(e.target.value); resetMemory() }}
+              onChange={(e) => { clearSetup(); setProject(e.target.value); resetMemory() }}
             >
               <option value="">Select project</option>
               {eligible.map((p) => (

@@ -724,14 +724,18 @@ def test_memory_recall_browser_restart(remembered, project, provider, monkeypatc
         assert client.put("/memory/projects/fixture/export_format", headers=HEADERS,
                           json={"value": "csv", "expected_revision": 2}).is_success
         browser_phase("reopen")
-        assert len(provider["generations"]) == 2
-        default, selected = (json.loads(body["messages"][1]["content"]) for body in provider["generations"])
+        assert len(provider["generations"]) == 3
+        default, selected, reused = (json.loads(body["messages"][1]["content"]) for body in provider["generations"])
         assert set(default) == {"goal", "approved_files"}
+        assert reused == {"goal": "Recheck the two modules independently", "approved_files": FILES}
         assert selected["project_preferences"] == {"export_format": "csv"}
         assert "xlsx" not in json.dumps(provider["generations"]) and "bengali" not in json.dumps(provider["generations"])
         with inbox.SessionLocal() as db:
             tasks = db.scalars(select(inbox.InboxTask).order_by(inbox.InboxTask.created_at)).all()
-            assert [task.state for task in tasks] == ["pending", "complete", "complete"]
+            assert [task.state for task in tasks] == ["pending", "complete", "complete", "complete"]
+            assert tasks[-1].session_id != tasks[-2].session_id
+            assert tasks[-1].digest != tasks[-2].digest
+            assert "memory_refs" not in tasks[-1].receipt["sandbox"]["coding"]
             assert all(task.receipt["status"] == "review_ready" for task in tasks[1:])
             assert all(value not in json.dumps(task.receipt) for task in tasks[1:] for value in ("xlsx", "csv", "bengali"))
     finally:

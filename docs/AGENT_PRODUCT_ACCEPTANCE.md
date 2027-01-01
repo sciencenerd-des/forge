@@ -360,3 +360,29 @@ closes the browser and backend, reopens the database, then checks that the
 old scope cannot launch, an unselected run sends no memory, and an explicitly
 selected fresh revision alone enters the counted synthetic model request.
 Native and real-model evidence remain separate.
+
+### Reuse a Strata review setup
+
+In Goals, select a registered project and open **Reuse a Strata setup**.
+The list shows up to five distinct recent setups from completed, compiled
+single-file or batch reviews in the loaded history, not failed or unapproved
+tasks. The project ID and registered path must match the recorded checkout
+exactly. A path alias or unsupported model name may require manual entry.
+The setup is derived from existing receipts; there is no additional store.
+
+**Use setup** fills the review type, Python paths, model ID and literal local
+endpoint only. It preserves the new goal text and resets any memory selection.
+Review the fields, especially the current endpoint and model. Changing project
+or action clears copied fields. Saving a draft saves only the goal as before.
+**Review scope** creates a new task against the current commit. Approve and
+launch separately. No key, prior patch, approval, task ID, pinned commit,
+preference revision or test result is inherited. This is a shortcut for
+static review, not an automatically running skill or a test verdict.
+
+The browser regression repeats a two-file review under a different goal
+through the private API and SQLite. It checks no write on selection, fresh
+scope and approval, isolation across projects even at one path, and no memory
+in the repeated synthetic provider request. A separate single-file browser
+case checks that switching to another provider clears the copied fields.
+Named saved skills, real-model performance and native interaction with the
+picker require separate evidence.
