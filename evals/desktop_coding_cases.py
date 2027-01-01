@@ -122,12 +122,17 @@ def test_policy():
          {"fields.py": "def quote(text):\n    return text\n",
           "aggregate.py": "def total(values):\n    return sum(values)\n"},
          IMPORT_ROOT + """import csv
+import io
 from fields import quote
 from aggregate import total
 
 def test_text():
     for value in ['blue,red', 'say "yes"', 'a\\nb', 'a\\rb', 'a\\r\\nb', 'plain']:
-        assert next(csv.reader([quote(value)])) == [value]
+        field = quote(value)
+        assert next(csv.reader([field])) == [value]
+        # A whole writerow result also parses alone but splits a larger row.
+        record = io.StringIO('left,' + field + ',right\\r\\n', newline='')
+        assert list(csv.reader(record, strict=True)) == [['left', value, 'right']]
 
 def test_total():
     assert total([None, 0, -2, 7, None]) == 5

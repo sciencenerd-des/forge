@@ -187,6 +187,29 @@ def test_oracle_rejects_near_miss(case_id, path, implementation, tmp_path):
     _check_contract(tmp_path, 1)
 
 
+@pytest.mark.parametrize("implementation,expected", [
+    ("""import csv
+import io
+
+def quote(text):
+    buffer = io.StringIO(newline='')
+    csv.writer(buffer).writerow([text])
+    return buffer.getvalue()
+""", 1),
+    ("""def quote(text):
+    return '"' + text.replace('"', '""') + '"'
+""", 0),
+], ids=["whole-record-not-field", "always-quote"])
+def test_csv_field_composition(implementation, expected, tmp_path):
+    # The existing reference fix already covers minimal quoting.
+    case = next(c for c in CASES if c.id == "csv-total")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_contract.py").write_text(case.contract)
+    (tmp_path / "aggregate.py").write_text(FIXES[case.id]["aggregate.py"])
+    (tmp_path / "fields.py").write_text(implementation)
+    _check_contract(tmp_path, expected)
+
+
 @pytest.mark.parametrize("index,bad_code", [(0, True), (1, False), (0, 1.0), (1, 0.0)])
 def test_noninteger_exit_cannot_count_as_a_pass(index, bad_code):
     receipt = _receipt()
