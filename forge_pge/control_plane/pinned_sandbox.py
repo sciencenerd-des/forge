@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
 
-from .repo_watch import OID, check_checkout
+from .repo_watch import GITFILE_REASON, OID, check_checkout
 from .repo_watch_fixture import _docker_socket
 
 TEST_ACTION = "sandbox.pytest_tests.v1"
@@ -201,6 +201,15 @@ def local_image(timeout: float = 5) -> str:
     if response.returncode or not IMAGE_ID.fullmatch(identity):
         raise ScopeUnavailable("Local Forge sandbox image unavailable")
     return identity
+
+
+def review_commit(checkout: str) -> str:
+    found = check_checkout(checkout)
+    if found["status"] != "passed" or not found.get("commit"):
+        if found.get("reason") == GITFILE_REASON:
+            raise ScopeUnavailable(GITFILE_REASON)
+        raise ScopeUnavailable("Registered checkout has no readable pinned commit.")
+    return found["commit"]
 
 
 def prepare_scope(checkout: str) -> dict[str, Any]:

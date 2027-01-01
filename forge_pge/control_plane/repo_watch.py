@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
+GITFILE_REASON = (
+    "This checkout uses a .git file. Register a standalone Git clone instead of a linked worktree or submodule."
+)
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
@@ -45,7 +49,13 @@ def check_checkout(path: str | None) -> dict:
     try:
         p = Path(path).expanduser().resolve(strict=True)
         git = p / ".git"
-        if not git.is_dir() or git.is_symlink():
+        try:
+            mode = os.lstat(git).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return receipt("blocked", "Select a registered standalone Git checkout.")
+        if stat.S_ISREG(mode):
+            return receipt("blocked", GITFILE_REASON)
+        if not stat.S_ISDIR(mode):
             return receipt("blocked", "Select a registered standalone Git checkout.")
         result = _git(p, "rev-parse", "--verify", "HEAD^{commit}")
         candidate = result.stdout.strip()
