@@ -166,6 +166,7 @@ interface CodingScope extends CodingOptions {
 }
 
 interface CodingReview {
+  approval_digest?: string
   patch: string
   patch_sha256: string
   candidate_sha256: string

@@ -679,3 +679,21 @@ dt {
 .tabs {
   flex-wrap: wrap;
 }
+
+.review-setups {
+  padding: 12px 14px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.review-setups summary {
+  color: var(--accent);
+  font-weight: 620;
+}
+.review-setups p,
+.review-setups .spread {
+  margin-top: 12px;
+}
+.review-setups .spread {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}

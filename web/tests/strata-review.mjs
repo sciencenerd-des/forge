@@ -99,8 +99,18 @@ try {
       key,
     )),
   )
+  const original = await result.innerText()
+  await page.goto(origin + '?fresh=1#goals')
+  await page.getByText(/Reuse a Strata setup/).click()
+  await page.getByRole('button', { name: /Use setup for src\/accounting_demo.py/ }).click()
+  assert.equal(await page.getByLabel('Goal title').inputValue(), '')
+  assert.equal(await page.getByLabel('Editable Python file').inputValue(), 'src/accounting_demo.py')
+  assert(await button('Review scope').isDisabled())
+  await page.getByRole('radio', { name: /Python coding/ }).check()
+  assert.equal(await page.getByLabel('Editable Python file').inputValue(), '')
+  assert.equal(await page.getByLabel('Loaded Unsloth model ID').inputValue(), '')
   assert.deepEqual(errors, [])
-  console.log('PASS Chromium → Vite → FastAPI → SQLite → scripted Strata →', await result.innerText())
+  console.log('PASS Chromium → Vite → FastAPI → SQLite → scripted Strata →', original)
 } finally {
   await browser.close()
   await vite.close()
