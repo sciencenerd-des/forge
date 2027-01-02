@@ -342,6 +342,24 @@ store references rather than preference values; there is no automatic recall
 or inference fallback. The next desktop slice must expose explicit selection
 and review the exact values/revisions before approval.
 
+### Clarification before Strata review
+
+New single-file and batch Strata goals in the composer can surface one local
+question about an unspecified rounding tie or duplicate-handling policy.
+There is no default answer. Choose a rule, edit the title, or explicitly keep
+the original wording. The preview shows the exact goal that will be saved;
+an appended rule must fit the existing 120-character limit. The goal is not
+a private scratchpad: like any title it persists locally and is included in
+the approved model request. Editing the title or changing task or project
+clears the choice. Nothing modifies a saved goal or extends an approval.
+
+The batch browser regression follows the decision through approval, token
+counting, one scripted generation and reload. It checks the instruction,
+not whether a model understood it. These are narrow English wording cues,
+not general ambiguity detection, a backend security gate, an autonomous
+question from Qwen, or evidence toward the held-out success rate. Other
+clients and existing goals still use the ordinary review path.
+
 ### Desktop selection and approval preview
 
 The Strata batch composer now has an unchecked "Use project preferences"
