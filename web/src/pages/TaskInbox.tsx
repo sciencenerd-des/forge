@@ -9,6 +9,8 @@ import {
   GitBranch,
   ShieldCheck,
 } from 'lucide-react'
+import { ReviewDecision } from './ReviewDecision'
+import { reviewQuestion } from '../lib/review-question'
 import type { CodingOptions, CodingPreflight, InboxAction, InboxTask, MemoryReference, ProjectSummary } from '../lib/control-plane'
 import {
   api,
@@ -81,6 +83,10 @@ export default function Goals({
   const batchReview = action === strataBatchAction
   const staticReview = action === strataAction || batchReview
   const verification = action === verificationAction
+  const [rule, setRule] = useState<string>()
+  const question = !goal && staticReview ? reviewQuestion(title) : undefined
+  const proposed = question && rule ? title.trim() + ' — ' + rule : title.trim()
+  const unresolved = !!question && (rule === undefined || proposed.length > 120)
   useEffect(() => {
     if (!verification || !goal) return
     const timer = window.setInterval(() => setClock(Date.now()), 30000)
@@ -108,6 +114,8 @@ export default function Goals({
   const explicitMemory = batchReview && useMemory && memoryRefs.length > 0
     ? { project_id: selected, preferences: memoryRefs } : undefined
   function resetMemory() {
+    // Changing the task or project also invalidates its goal-specific answer.
+    setRule(undefined)
     setUseMemory(false)
     setMemoryRefs([])
   }
@@ -143,9 +151,9 @@ export default function Goals({
     void operation.perform(async () => {
       let session = goal
       if (!session) {
-        const key = JSON.stringify([selected, title.trim()])
+        const key = JSON.stringify([selected, proposed])
         if (request.current?.key !== key) request.current = { key, id: newRequestId() }
-        const row = await api.createInboxSession(request.current.id, selected, title.trim())
+        const row = await api.createInboxSession(request.current.id, selected, proposed)
         session = { ...row, tasks: [] }
         setSaved(session)
       }
@@ -178,6 +186,7 @@ export default function Goals({
     disabled || operation.busy || !checkout || (!goal && !title.trim()) || !!goal?.unavailable
     || (verification && (!goal || !sourceSelected))
     || (batchReview && useMemory && memoryRefs.length === 0)
+    || unresolved
   const composer = (
     <form
       className="panel composer stack"
@@ -195,7 +204,7 @@ export default function Goals({
           disabled={operation.busy}
           value={title}
           placeholder="Describe your goal, e.g. Check the latest parser changes…"
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => { setTitle(e.target.value); setRule(undefined) }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
@@ -225,6 +234,10 @@ export default function Goals({
           </label>
         ))}
       </fieldset>
+      {question && (
+        <ReviewDecision question={question} rule={rule} onRule={setRule}
+          preview={proposed} disabled={operation.busy || disabled} />
+      )}
       {verification && (
         <div className="stack">
           <p>Select a retained batch review in this goal. Forge prepares a separate approved test scope
