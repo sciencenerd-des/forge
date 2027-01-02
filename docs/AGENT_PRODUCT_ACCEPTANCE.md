@@ -116,6 +116,23 @@ runner, and verify the pinned baseline and candidate separately in fresh
 isolated containers. Legacy receipts without private artifacts fail closed.
 Test and deployment readiness remain distinct.
 
+### Interrupting a Strata launch
+
+Launch repeats the local readiness check before claiming the task. The
+launching card offers **Stop review** without waiting for that request.
+It attempts revocation first. If revocation loses the race, the client reads
+the saved task and cancels only a matching, active claim with the same
+project, session, task, action and digest. The saved state wins. Once the
+claim is visible, **Cancel run** still uses the existing cancellation route.
+Stopping cannot retract an already saved result or guarantee that the model
+has stopped computing. A changed instruction requires a new goal and approval.
+
+The gated Chromium regression holds a synthetic token count, forces a claim
+between click and revoke, and separately delays a reply after a visible claim.
+It checks reload, the event trail, absence of cancelled candidates and a
+separately approved new goal. It does not test model reasoning, clarification,
+or interruption on a physical Mac.
+
 ### Private candidate lifecycle
 
 A successful batch now yields a separate, bounded canonical candidate payload
