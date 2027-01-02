@@ -527,6 +527,21 @@ export function Task({
   const memoryPreview = useMemoryPreview(coding?.memory_project ?? '', coding?.memory_refs, coding?.memory_policy, active && batchReview, task.project_id)
   const memoryAllowed = !memoryPreview.linked || (batchReview && coding?.memory_project === task.project_id && memoryPreview.ready)
   const ready = state === 'approved' && readiness?.digest === digest
+  const launching = staticReview && state === 'approved' && pending === 'run' && (busy || cancellation.busy)
+  async function stopLaunch() {
+    // /code repeats the token count before claiming. Do not wait for that
+    // operation, abort its socket, or assume that a failed revoke stopped it.
+    try {
+      await api.revokeInboxTask(session_id, id, digest)
+    } catch (failure) {
+      const current = (await api.listInboxTasks(session_id)).find(row =>
+        row.id === id && row.session_id === session_id && row.project_id === task.project_id &&
+        row.action === task.action && row.digest === digest)
+      if (current?.state === 'revoked' || current?.state === 'complete') return
+      if (current?.state !== 'checking' || current.recoverable) throw failure
+      await api.cancelCoding(session_id, id, digest)
+    }
+  }
   function change(action: Transition) {
     setPending(action)
     void perform(async () => {
@@ -668,10 +683,14 @@ export function Task({
               blocked result.
             </p>
           )}
-          {state === 'approved' && coding && desktop && (
+          {launching && (
+            <p role="status">Waiting for the launch result. Stopping revokes approval or cancels an active
+              review. Strata may keep computing. A saved result cannot be undone.</p>
+          )}
+          {state === 'approved' && !launching && coding && desktop && (
             <p>The desktop reads the {providerName} key from macOS Keychain.</p>
           )}
-          {state === 'approved' && coding && !desktop && (
+          {state === 'approved' && !launching && coding && !desktop && (
             <label>
               {providerName} key for this run
               <input
@@ -684,7 +703,7 @@ export function Task({
               />
             </label>
           )}
-          {state === 'approved' && coding && (
+          {state === 'approved' && !launching && coding && (
             <div role="status">
               {ready && readiness ? (
                 <p>
@@ -730,7 +749,7 @@ export function Task({
                 </button>
               </>
             )}
-            {state === 'approved' && (
+            {state === 'approved' && !launching && (
               <>
                 {coding && (
                   <button
@@ -754,16 +773,17 @@ export function Task({
                 </button>
               </>
             )}
-            {state === 'checking' && (coding || verification) && !task.recoverable && (
+            {(launching || (state === 'checking' && (coding || verification) && !task.recoverable)) && (
               <button
                 disabled={cancellation.busy || disabled}
                 onClick={() =>
                   void cancellation.perform(async () => {
-                    await api.cancelCoding(session_id, id, digest)
+                    if (launching) await stopLaunch()
+                    else await api.cancelCoding(session_id, id, digest)
                   }, refresh)
                 }
               >
-                Cancel run
+                {cancellation.busy ? 'Stopping…' : launching ? 'Stop review' : 'Cancel run'}
               </button>
             )}
             {state === 'checking' && task.recover_after && (
@@ -772,7 +792,7 @@ export function Task({
               </button>
             )}
           </div>
-          {busy && state !== 'checking' && !receipt && (
+          {busy && !launching && state !== 'checking' && state !== 'revoked' && !receipt && (
             <p role="status">
               {pending === 'check'
                 ? 'Checking readiness and counting the first prompt…'
@@ -781,7 +801,7 @@ export function Task({
                   : 'Updating task…'}
             </p>
           )}
-          <Alert>{error || cancellation.error}</Alert>
+          <Alert>{state !== 'revoked' && (cancellation.error || error)}</Alert>
         </>
       )}
     </article>

@@ -72,7 +72,16 @@ def provider():
                 return False
             return True
 
+        def gate(self, name):
+            if name in state.get("gates", {}):
+                entered, release = state["gates"][name]
+                entered.set()
+                assert release.wait(20), name
+
         def do_GET(self):
+            if self.path.removeprefix("/wait/") in state.get("gates", {}):
+                entered, _ = state["gates"][self.path.removeprefix("/wait/")]
+                return self.send(200 if entered.wait(15) else 408, {})
             if self.auth():
                 assert self.path == "/v1/models"
                 self.send(200, {"data": [{"id": MODEL, "owned_by": "strata", "created": 123,
@@ -80,6 +89,10 @@ def provider():
                     "context_length": 262144, "max_context_length": 262144}]})
 
         def do_POST(self):
+            if self.path.removeprefix("/release/") in state.get("gates", {}):
+                _, release = state["gates"][self.path.removeprefix("/release/")]
+                release.set()
+                return self.send(200, {})
             if not self.auth():
                 return
             raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -92,17 +105,28 @@ def provider():
             count = 8193 if state["mode"] == "budget" else 256
             if self.path == "/tokenize":
                 state["counts"].append(body)
+                self.gate(f"count-{len(state['counts'])}")
                 self.send(200, {"count": count, "tokens": [1] * count, "max_model_len": 262144})
                 return
             assert self.path == "/v1/chat/completions" and body == state["counts"][-1]
             state["generations"].append(body)
+            generation = len(state["generations"])
+            self.gate(f"reply-{generation}")
             state["entered"].set()
             if state["mode"] == "pause":
                 state["release"].wait(8)
             reply = state["reply"]
-            self.send(200, {"model": MODEL, "choices": [{"message": {"content": reply if isinstance(reply, str)
-                        else json.dumps(reply)}, "finish_reason": "stop"}],
-                        "usage": {"prompt_tokens": count, "completion_tokens": 60, "total_tokens": count + 60}})
+            if "gates" in state and generation < 3:
+                # Distinguish each discarded patch from the fresh goal's result.
+                reply = {"edits": [dict(EDIT[0], new_string="return 99"), EDIT[1]]}
+            try:
+                self.send(200, {"model": MODEL, "choices": [{"message": {"content": reply if isinstance(reply, str)
+                            else json.dumps(reply)}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": count, "completion_tokens": 60, "total_tokens": count + 60}})
+            except (BrokenPipeError, ConnectionResetError):
+                # The cancellation watchdog may already have closed a held reply.
+                if "gates" not in state or generation >= 3:
+                    raise
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         state["url"] = f"http://127.0.0.1:{server.server_port}"
@@ -319,9 +343,12 @@ def test_batch_actual_installed_sidecar(project, provider):
 
 
 @pytest.mark.skipif(os.getenv("FORGE_BATCH_BROWSER") != "1", reason="requires npm ci and Chrome")
-def test_batch_browser(project, setup_inbox, provider, monkeypatch):
+@pytest.mark.parametrize("script", ["strata-batch", "strata-stop"])
+def test_batch_browser(project, setup_inbox, provider, monkeypatch, script):
     _, repo = project
     _, engine, _ = setup_inbox
+    if script == "strata-stop":
+        provider["gates"] = {name: (Event(), Event()) for name in ("count-2", "count-4", "reply-1", "reply-2")}
     api.ApprovalRecord.__table__.create(engine, checkfirst=True)
     monkeypatch.setattr(api, "SessionLocal", inbox.SessionLocal)
     monkeypatch.setattr(api, "list_project_snapshots", lambda: [
@@ -337,13 +364,36 @@ def test_batch_browser(project, setup_inbox, provider, monkeypatch):
         worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         worker.start()
         try:
-            subprocess.run(["node", "tests/strata-batch.mjs"], cwd=Path(__file__).parents[1] / "web",
+            subprocess.run(["node", f"tests/{script}.mjs"], cwd=Path(__file__).parents[1] / "web",
                            env={**os.environ, "FORGE_CONTROL_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
                                 "STRATA_FIXTURE_URL": provider["url"]}, check=True, timeout=90)
         finally:
+            for _, release in provider.get("gates", {}).values():
+                release.set()
             server.should_exit = True
             worker.join(5)
     with inbox.SessionLocal() as db:
+        if script == "strata-stop":
+            revoked, raced, cancelled, fresh = db.scalars(
+                select(inbox.InboxTask).order_by(inbox.InboxTask.created_at)).all()
+            assert revoked.state == "revoked" and revoked.receipt is None
+            assert revoked.sandbox_job.claimed_at is None
+            assert len({t.digest for t in (revoked, raced, cancelled, fresh)}) == 4
+            for task in (raced, cancelled):
+                assert task.state == "complete" and task.receipt["status"] == "blocked"
+                assert "review" not in task.receipt
+                events = db.scalars(select(inbox.InboxEvent.kind).where(
+                    inbox.InboxEvent.task_id == task.id).order_by(inbox.InboxEvent.sequence)).all()
+                assert events == ["requested", "approved", "claim_committed", "cancel_requested"]
+            assert fresh.receipt["status"] == "review_ready"
+            assert "+    return 2" in fresh.receipt["review"]["patch"]
+            assert "return 99" not in fresh.receipt["review"]["patch"]
+            assert (repo / "calc.py").read_text() == "UNCOMMITTED_ONLY = 99\n"
+            assert db.scalars(select(inbox.InboxCandidate.task_id)).all() == [fresh.id]
+            assert len(provider["counts"]) == 8
+            assert [json.loads(b["messages"][1]["content"])["goal"] for b in provider["generations"]] == [
+                "Race the claim", "Discard this reply", "Coordinate two files"]
+            return
         task = db.query(inbox.InboxTask).one()
         assert task.state == "complete" and task.receipt["status"] == "review_ready"
         assert len(task.receipt["review"]["changes"]) == 2
