@@ -348,7 +348,7 @@ def test_batch_browser(project, setup_inbox, provider, monkeypatch):
         assert task.state == "complete" and task.receipt["status"] == "review_ready"
         assert len(task.receipt["review"]["changes"]) == 2
     assert len(provider["generations"]) == 1
-    expected = "Round 2.5 to an integer and update the label — ties to even"
+    expected = "Fix rounding ties — ties to even"
     assert provider["counts"]
     for request in [*provider["counts"], *provider["generations"]]:
         assert json.loads(request["messages"][1]["content"])["goal"] == expected

@@ -50,19 +50,44 @@ try {
   await page.getByText(/Shorten the goal/).waitFor()
   await keep.check()
   assert(await review.isEnabled())
-  await title.fill('Round half to even')
-  assert.equal(await halfEven.count(), 0)
-  await title.fill('Check round-trip conversion')
-  assert.equal(await halfEven.count(), 0)
-  assert(await review.isEnabled())
-  await title.fill('Round 2.5 to an integer and update the label')
+  // Words describing the bug or its location aren't an answer. Explicit
+  // decisions, including our own saved wording, shouldn't prompt again.
+  const cases = [
+    ['Fix rounding ties', 'round'],
+    ['Fix rounding in the floor area report', 'round'],
+    ['Fix duplicate keys in the first column', 'duplicates'],
+    ['Fix duplicate rows in the error report', 'duplicates'],
+    ['Handle duplicate IDs in the last batch', 'duplicates'],
+    ['Round half to even', 'ready'],
+    ['Use half to even for rounding', 'ready'],
+    ['Fix rounding ties — ties to even', 'ready'],
+    ['Round 2.5 — ties away from zero', 'ready'],
+    ['Use floor for rounding', 'ready'],
+    ['Check round-trip conversion', 'ready'],
+    ['Reject duplicate keys', 'ready'],
+    ['Keep the last occurrence for duplicate IDs', 'ready'],
+    ['Fix duplicate rows — keep first occurrence', 'ready'],
+    ['Fix duplicate keys — reject duplicates', 'ready'],
+    ['Raise an error on duplicate records', 'ready'],
+  ]
+  const mismatches = []
+  for (const [wording, expected] of cases) {
+    await title.fill(wording)
+    const actual = await halfEven.count() ? 'round'
+      : await page.getByRole('radio', { name: 'Keep first', exact: true }).count() ? 'duplicates'
+      : 'ready'
+    if (actual !== expected || await review.isEnabled() !== (expected === 'ready'))
+      mismatches.push({ wording, expected, actual })
+  }
+  assert.deepEqual(mismatches, [])
+  await title.fill('Fix rounding ties')
   await halfEven.check()
   await page.getByRole('radio', { name: /Strata review/ }).check()
   assert(!await halfEven.isChecked())
   await page.getByRole('radio', { name: /Strata batch review/ }).check()
   assert(await review.isDisabled())
   await halfEven.check()
-  const clarified = 'Round 2.5 to an integer and update the label — ties to even'
+  const clarified = 'Fix rounding ties — ties to even'
   await page.getByText(clarified, {exact:true}).waitFor()
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(changes, [])
